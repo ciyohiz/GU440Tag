@@ -555,7 +555,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                             if let reply, Proto.valid(frame, reply) {
                                 let status = reply[5]
                                 if status != 0 {
-                                    done(.failure("价签拒绝：status \(status)"))
+                                    done(.failure(PushError(message: "价签拒绝：status \(status)")))
                                 } else {
                                     done(.success(reply))
                                 }
