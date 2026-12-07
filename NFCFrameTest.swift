@@ -394,6 +394,15 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
 
 // MARK: - 整图推送
 
+struct PushError: Error, ExpressibleByStringLiteral, CustomStringConvertible {
+    let message: String
+
+    init(stringLiteral value: String) { message = value }
+    init(message: String) { self.message = message }
+
+    var description: String { message }
+}
+
 final class PushReader: NSObject, NFCTagReaderSessionDelegate {
     private let image: [UInt8]
     private let emit: (String) -> Void
@@ -521,7 +530,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
 
     /// 一次完整交换：轮询会话寄存器 → 写 64 B SRAM → 等 ACK1 → 读回 64 B。
     private func exchange(_ mifare: NFCMiFareTag, _ frame: [UInt8], timeout: TimeInterval,
-                          attempt: Int = 0, done: @escaping (Result<Data, String>) -> Void) {
+                          attempt: Int = 0, done: @escaping (Result<Data, PushError>) -> Void) {
         var sent = false
         var lastError = "等待回应超时"
         let deadline = Date().addingTimeInterval(timeout)
@@ -529,7 +538,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
         func tick() {
             if Date() > deadline {
                 if attempt + 1 >= 3 {
-                    done(.failure(lastError))
+                    done(.failure(PushError(message: lastError)))
                 } else {
                     exchange(mifare, frame, timeout: timeout, attempt: attempt + 1, done: done)
                 }
