@@ -146,7 +146,7 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
                     return
                 }
                 let d = data ?? Data()
-                self.lines.append("发 \(Self.hex(self.probe.bytes))\n收 \(Self.hex(d))\(Self.note(probe: self.probe, data: d))")
+                self.lines.append("发 \(Self.hex(Data(self.probe.bytes)))\n收 \(Self.hex(d))\(Self.note(probe: self.probe, data: d))")
                 self.finish(session)
             }
         }
