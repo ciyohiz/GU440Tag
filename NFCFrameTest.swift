@@ -61,6 +61,7 @@ struct ContentView: View {
                     pusher?.start()
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(push.busy)
 
                 ForEach(Probe.allCases) { probe in
                     Button(probe.title) {
@@ -412,6 +413,7 @@ struct PushError: Error, CustomStringConvertible {
 /// 跨会话保留传输进度：断线重贴后从 staging_next 接着发。
 final class PushState: ObservableObject {
     @Published var position = 0
+    @Published var busy = false
     var image: [UInt8] = []
     var crc: UInt32 = 0
     var id: UInt16 = 0
@@ -427,6 +429,10 @@ final class PushState: ObservableObject {
 
     func setPosition(_ value: Int) {
         DispatchQueue.main.async { self.position = value }
+    }
+
+    func setBusy(_ value: Bool) {
+        DispatchQueue.main.async { self.busy = value }
     }
 }
 
@@ -446,6 +452,9 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
     private var restartUsed = false
     private var busyRetries = 0
     private var firstFrame = true
+    private var restartCount = 0
+    private var misses = 0
+    private var connected = false
 
     private static let beginOp: UInt8 = 1
     private static let dataOp: UInt8 = 2
@@ -466,13 +475,19 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             emit("Core NFC 不可用：检查 NFC capability")
             return
         }
+        state.setBusy(true)
+        beginSession(position > 0 ? "自动续传 \(position)/\(Proto.imageBytes) B" : "贴住价签别动，整图约 40 秒")
+    }
+
+    private func beginSession(_ message: String) {
+        guard !finished else { return }
         guard let s = NFCTagReaderSession(pollingOption: [.iso14443], delegate: self, queue: nil) else {
-            emit("会话创建失败：检查 entitlement")
+            fail(nil, "会话创建失败：检查 entitlement")
             return
         }
-        s.alertMessage = position > 0 ? "贴住价签，从 \(position) B 继续" : "贴住价签别动，整图约 50 秒"
+        s.alertMessage = message
         session = s
-        started = Date()
+        connected = false
         s.begin()
     }
 
@@ -480,10 +495,42 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
 
     func tagReaderSession(_ session: NFCTagReaderSession, didInvalidateWithError error: Error) {
         guard !finished else { return }
-        var out = lines
-        out.append("会话结束：\(error.localizedDescription)")
-        out.append(position > 0 ? "已传 \(position) B，再贴一次可续传" : "已传 0 B")
-        emit(out.joined(separator: "\n"))
+        if let nfcError = error as? NFCReaderError,
+           nfcError.code == .readerSessionInvalidationErrorUserCanceled {
+            finished = true
+            state.setBusy(false)
+            lines.append("会话已取消")
+            show()
+            return
+        }
+        if connected {
+            misses = 0
+        } else {
+            misses += 1
+        }
+        if !firstFrame {
+            lines.append("会话中断（已传 \(position) B）：\(error.localizedDescription)")
+        }
+        if misses >= 3 {
+            finished = true
+            state.setBusy(false)
+            lines.append("连续 3 次没检测到价签，已停止；再点按钮从 \(position) B 继续")
+            show()
+            return
+        }
+        guard restartCount < 40 else {
+            finished = true
+            state.setBusy(false)
+            lines.append("自动续传次数过多，已停止；再点按钮继续")
+            show()
+            return
+        }
+        restartCount += 1
+        let delay: TimeInterval = connected ? 0.35 : 0.8
+        show()
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            self.beginSession("自动续传 \(self.position)/\(Proto.imageBytes) B")
+        }
     }
 
     func tagReaderSession(_ session: NFCTagReaderSession, didDetect tags: [NFCTag]) {
@@ -496,8 +543,11 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                 self.fail(session, "连接失败：\(error.localizedDescription)")
                 return
             }
-            self.lines = ["UID \(mifare.identifier.map { String(format: "%02X", $0) }.joined(separator: " "))",
-                          "id=\(self.imageId)  图 \(self.image.count) B  起点 \(self.position) B"]
+            self.connected = true
+            if self.lines.isEmpty {
+                self.lines = ["UID \(mifare.identifier.map { String(format: "%02X", $0) }.joined(separator: " "))",
+                              "id=\(self.imageId)  图 \(self.image.count) B  起点 \(self.position) B"]
+            }
             self.show()
             self.startTransfer(mifare, session: session)
         }
@@ -509,8 +559,10 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
         } else if position >= image.count {
             sendCommit(mifare, session: session)
         } else {
-            lines.append("续传：从 \(position) B 接着发")
-            show()
+            if !beginDone {
+                lines.append("续传：从 \(position) B 接着发")
+                show()
+            }
             sendNextData(mifare, session: session)
         }
     }
@@ -547,8 +599,10 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             sendBegin(mifare, session: session)
             return
         }
-        if Date().timeIntervalSince(started) > 45 {
-            stopEarly(session)
+        if Date().timeIntervalSince(started) > 52 {
+            lines.append("本会话到 52 s，自动换新会话续传")
+            show()
+            session.invalidate()
             return
         }
         let count = min(Proto.blockBytes, image.count - position)
@@ -626,7 +680,11 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
         var lastError = "等待回应超时"
         let deadline = Date().addingTimeInterval(timeout)
 
-        func tick() {
+        func step(_ delay: TimeInterval) {
+            if delay > 0 {
+                Self.after(delay) { step(0) }
+                return
+            }
             if Date() > deadline {
                 if attempt + 1 >= 3 {
                     done(.failure(PushError(code: nil, message: lastError)))
@@ -651,7 +709,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                                     done(.success(reply))
                                 }
                             } else {
-                                Self.after(0.002, tick)
+                                step(0.002)
                             }
                         }
                         return
@@ -664,16 +722,17 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                             if let ack, ack.count == 1, (ack[0] & 0x0F) != 0x0A {
                                 lastError = "SRAM 写入未确认"
                             }
-                            Self.after(0.002, tick)
+                            // 固件处理 20 B 需要 20–30 ms，先等再读，省掉一次空轮询。
+                            step(0.024)
                         }
                         return
                     }
                 }
-                Self.after(0.002, tick)
+                step(0.002)
             }
         }
 
-        tick()
+        step(0.006)
     }
 
     private func transceive(_ mifare: NFCMiFareTag, _ bytes: [UInt8], _ done: @escaping (Data?, String?) -> Void) {
@@ -690,26 +749,20 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
         DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: block)
     }
 
-    private func stopEarly(_ session: NFCTagReaderSession) {
-        finished = true
-        lines.append("本次已传 \(position) B，抬手再贴一次继续")
-        show()
-        session.alertMessage = "已传 \(position) B，再贴一次继续"
-        session.invalidate()
-    }
-
     private func finish(_ session: NFCTagReaderSession) {
         finished = true
+        state.setBusy(false)
         show()
         session.alertMessage = "传输完成"
         session.invalidate()
     }
 
-    private func fail(_ session: NFCTagReaderSession, _ message: String) {
+    private func fail(_ session: NFCTagReaderSession?, _ message: String) {
         finished = true
+        state.setBusy(false)
         lines.append(message)
         show()
-        session.invalidate(errorMessage: message)
+        session?.invalidate(errorMessage: message)
     }
 
     private func show() {
