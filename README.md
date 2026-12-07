@@ -4,7 +4,7 @@
 
 ## 构建（GitHub Actions）
 
-推 `main` 自动跑 `macos-14`，产物两处：
+推 `main` 自动跑 `macos-15-intel`，产物两处：
 
 - Actions 页面的 Artifacts：`NFCFrameTest-ipa.zip`
 - 自动发布的 Release：<https://github.com/ciyohiz/NFC-TEST/releases>，直接下 `.ipa`
@@ -90,3 +90,4 @@ IPA 里的 `.app` 必须是 arm64 的真二进制，Windows 和 Linux 都编不�
 
 - **CRC 要自己补**。Android 的 `NfcA.transceive` 由 NFC 控制器加 CRC，移植到 iOS 必须手动算 CRC_A，低字节在前。Android 代码里看不到的东西，iOS 这里最容易漏。
 - **会话 60 秒**。`NFCTagReaderSession` 从 `begin()` 起 60 秒强制失效，没有 API 可调。单帧测试无感，整图 44 秒的传输才是它的噩梦。
+
