@@ -93,7 +93,9 @@ struct ContentView: View {
 
 enum Proto {
     static let imageBytes = 5512
-    static let blockBytes = 20
+    static let blockBytes = 48
+    static let frameBytes = 60
+    static let crcOffset = 58
 
     static func loadImage() -> [UInt8] {
         if let url = Bundle.main.url(forResource: "test-pattern", withExtension: "epd"),
@@ -137,23 +139,23 @@ enum Proto {
     }
 
     static func frame(op: UInt8, id: UInt16, position: UInt16, data: [UInt8], start: Int, count: Int) -> [UInt8] {
-        var f = [UInt8](repeating: 0, count: 32)
+        var f = [UInt8](repeating: 0, count: frameBytes)
         f[0] = 0x45; f[1] = 0x50; f[2] = 0x44; f[3] = 0x31   // EPD1
-        f[4] = op
+        f[4] = op | 0x10                                      // 高半字节标记 48 B 块
         f[6] = UInt8(id & 0xFF); f[7] = UInt8(id >> 8)
         f[8] = UInt8(position & 0xFF); f[9] = UInt8(position >> 8)
         if count > 0 {
             for i in 0..<count { f[10 + i] = data[start + i] }
         }
-        let crc = crc16(f)
-        f[30] = UInt8(crc & 0xFF)
-        f[31] = UInt8(crc >> 8)
+        let crc = crc16(f, crcOffset)
+        f[crcOffset] = UInt8(crc & 0xFF)
+        f[crcOffset + 1] = UInt8(crc >> 8)
         return f
     }
 
-    static func crc16(_ bytes: [UInt8]) -> UInt16 {
+    static func crc16(_ bytes: [UInt8], _ length: Int) -> UInt16 {
         var crc: UInt16 = 0xFFFF
-        for i in 0..<min(30, bytes.count) {
+        for i in 0..<min(length, bytes.count) {
             crc ^= UInt16(bytes[i]) << 8
             for _ in 0..<8 {
                 crc = (crc << 1) ^ ((crc & 0x8000) != 0 ? 0x1021 : 0)
@@ -182,8 +184,8 @@ enum Proto {
         guard r[0] == 0x41, r[1] == 0x43, r[2] == 0x4B, r[3] == 0x31 else { return false }
         guard r[4] == request[4], r[6] == request[6], r[7] == request[7],
               r[8] == request[8], r[9] == request[9] else { return false }
-        guard u16(reply, 30) == crc16(r) else { return false }
-        for i in 32..<64 where r[i] != 0 { return false }
+        guard u16(reply, crcOffset) == crc16(r, crcOffset) else { return false }
+        for i in (crcOffset + 2)..<64 where r[i] != 0 { return false }
         return true
     }
 }
@@ -792,7 +794,8 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                     }
                     if !sent && mode == 0x41 && (ns & 0x10) == 0 {
                         sent = true
-                        let command = [0xA6, 0xF0, 0xFF] + frame + [UInt8](repeating: 0, count: 32)
+                        let command = [0xA6, 0xF0, 0xFF] + frame
+                            + [UInt8](repeating: 0, count: 64 - frame.count)
                         self.transceive(mifare, command) { ack, error3 in
                             if let error3 { lastError = error3 }
                             if let ack, ack.count == 1, (ack[0] & 0x0F) != 0x0A {
