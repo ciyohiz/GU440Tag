@@ -46,7 +46,10 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
             emit("Core NFC 不可用：检查 NFC capability 与 Info.plist 里的 NFCReaderUsageDescription")
             return
         }
-        let s = NFCTagReaderSession(pollingOption: [.iso14443], delegate: self, queue: nil)
+        guard let s = NFCTagReaderSession(pollingOption: [.iso14443], delegate: self, queue: nil) else {
+            emit("会话创建失败：检查 NFC entitlement 是否生效")
+            return
+        }
         s.alertMessage = "贴住价签，别动"
         session = s
         s.begin()
