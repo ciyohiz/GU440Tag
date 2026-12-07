@@ -1,0 +1,26 @@
+name: NFCFrameTest
+options:
+  bundleIdPrefix: com.gu440
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  NFCFrameTest:
+    type: application
+    platform: iOS
+    sources:
+      - NFCFrameTest.swift
+    entitlements:
+      path: NFCFrameTest.entitlements
+      properties:
+        com.apple.developer.nfc.readersession.formats: [TAG]
+    info:
+      path: Info.plist
+      properties:
+        NFCReaderUsageDescription: 读取价签 NTAG I²C 的会话寄存器，验证 NFC 帧通路。
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gu440.nfcframetest
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
