@@ -16,23 +16,28 @@ iPhone 打开 Release 页下载 IPA，分享给 TrollStore 安装。仓库私有
 
 ## 协议（与 Android `TagImageTransfer.java` 一致）
 
-单帧 32 B，写进 64 B 邮箱：
+build-18 起用 48 B 块、60 B 帧（固件需 1.0.2）；不带标记时固件仍按 20 B 块收帧。
+
+单帧 60 B，写进 64 B 邮箱：
 
 | 偏移 | 内容 |
 | --- | --- |
 | 0–3 | `EPD1`（`45 50 44 31`） |
-| 4 | op：1 BEGIN / 2 DATA / 3 COMMIT |
+| 4 | op：1 BEGIN / 2 DATA / 3 COMMIT，再或上 `0x10` 表示 48 B 块 |
 | 6–7 | image id（LE16，随机 1–65535） |
 | 8–9 | position（LE16） |
-| 10–29 | 数据（DATA 每块 20 B） |
-| 30–31 | CRC16（init `0xFFFF`、poly `0x1021`、覆盖前 30 B，低字节在前） |
+| 10–57 | 数据（DATA 每块 48 B） |
+| 58–59 | CRC16（init `0xFFFF`、poly `0x1021`、覆盖前 58 B，低字节在前） |
+| 60–63 | 必须为零 |
+
+旧格式（操作码高半字节为 0）：32 B 帧、数据 10–29 每块 20 B、CRC 在 30–31。
 
 - BEGIN 负载：CRC32(整图) LE32 + 5512 LE16。
 - COMMIT：position=5512，无数据，等 4 s。
-- 传输命令 `A6 F0 FF` + 32 B 帧 + 32 B 零 = 67 B；标签回 `0A` 表示收到。
-- 回帧以 `ACK1` 开头，op/id/position 与请求一致、CRC 一致、32–63 B 全零；status 在 `reply[5]`，非 0 即拒绝。
+- 传输命令 `A6 F0 FF` + 60 B 帧 + 4 B 零 = 67 B；标签回 `0A` 表示收到。
+- 回帧以 `ACK1` 开头，op/id/position 与请求一致、CRC 一致、`60–63` 全零；status 在 `reply[5]`，非 0 即拒绝。
 - 会话寄存器 `3A EC ED`：`NC&0x41==0x41 && NS&0x10==0` 可写；`NC&0x41==0x40 && NS&0x08!=0` 有回复，读 `3A F0 FF`。
-- 整图 5,512 B = 1 BEGIN + 276 DATA + 1 COMMIT。
+- 整图 5,512 B = 1 BEGIN + 115 DATA + 1 COMMIT（20 B 块时是 276 个 DATA）。
 
 状态码：1 不支持、2 状态不对/无图、3 位置不匹配、4 拒绝存储、5 整图校验失败、6 忙。
 
