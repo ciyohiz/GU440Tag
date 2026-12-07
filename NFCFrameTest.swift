@@ -1,22 +1,29 @@
 import SwiftUI
 import CoreNFC
 
-// 三个探针，按顺序试：
-
-// 1. 60 GET_VERSION      —— 只验证 CRC 和帧通道
-// 2. 30 00 READ 页 0     —— 验证标准 READ
-// 3. 3A EC ED FAST_READ  —— 读 NC_REG / NS_REG
-// 连读 5 次用来观察同一会话内的稳定性。
+// 诊断矩阵：
+//   帧尾三种拼法（CRC 低-高 / CRC 高-低 / 无 CRC）× 三个命令（60 / 30 00 / 3A EC ED）
+//   外加一个「NDEF 状态」只读，不发自拼帧，用来证明连接本身稳不稳。
+// Core NFC 把「帧格式不对、标签不应答」也报成 Tag connection lost，所以要这样拆。
 
 @main
 struct NFCFrameTestApp: App {
     var body: some Scene { WindowGroup { ContentView() } }
 }
 
+enum Framing: String, CaseIterable, Identifiable {
+    case crcLow = "CRC 低-高"
+    case crcHigh = "CRC 高-低"
+    case none = "无 CRC"
+
+    var id: String { rawValue }
+}
+
 enum Probe: String, CaseIterable, Identifiable {
     case version = "60"
     case read = "30 00"
     case session = "3A EC ED"
+    case ndef = "NDEF"
 
     var id: String { rawValue }
 
@@ -25,6 +32,7 @@ enum Probe: String, CaseIterable, Identifiable {
         case .version: return "60 GET_VERSION"
         case .read: return "30 00 READ 页 0"
         case .session: return "3A EC ED 读会话"
+        case .ndef: return "NDEF 状态（对照）"
         }
     }
 
@@ -33,12 +41,14 @@ enum Probe: String, CaseIterable, Identifiable {
         case .version: return [0x60]
         case .read: return [0x30, 0x00]
         case .session: return [0x3A, 0xEC, 0xED]
+        case .ndef: return []
         }
     }
 }
 
 struct ContentView: View {
-    @State private var log = "顺序：60 → 30 00 → 3A EC ED"
+    @State private var framing: Framing = .crcLow
+    @State private var log = "先点「NDEF 状态」确认连接；再逐个试 60 / 30 00 / 3A EC ED。"
     @State private var reader: FrameReader?
 
     var body: some View {
@@ -48,11 +58,18 @@ struct ContentView: View {
                     .font(.system(size: 13, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text("帧尾拼法").font(.caption).foregroundStyle(.secondary)
+                Picker("帧尾拼法", selection: $framing) {
+                    ForEach(Framing.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+
                 ForEach(Probe.allCases) { probe in
-                    Button(probe.title) { run(probe, times: 1) }
+                    Button(probe.title) { run(probe) }
                         .buttonStyle(.borderedProminent)
                 }
-                Button("3A EC ED 连读 5 次") { run(.session, times: 5) }
+
                 Text(NFCTagReaderSession.readingAvailable
                      ? "Core NFC 可用"
                      : "Core NFC 不可用：缺 NFC entitlement")
@@ -63,24 +80,23 @@ struct ContentView: View {
         }
     }
 
-    private func run(_ probe: Probe, times: Int) {
-        reader = FrameReader(probe: probe, times: times) { log = $0 }
+    private func run(_ probe: Probe) {
+        reader = FrameReader(probe: probe, framing: framing) { log = $0 }
         reader?.start()
     }
 }
 
 final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
     private let probe: Probe
-    private let times: Int
+    private let framing: Framing
     private let emit: (String) -> Void
     private var session: NFCTagReaderSession?
     private var finished = false
     private var lines: [String] = []
-    private var sent = 0
 
-    init(probe: Probe, times: Int, _ emit: @escaping (String) -> Void) {
+    init(probe: Probe, framing: Framing, _ emit: @escaping (String) -> Void) {
         self.probe = probe
-        self.times = times
+        self.framing = framing
         self.emit = emit
     }
 
@@ -93,7 +109,7 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
             emit("会话创建失败：检查 entitlement")
             return
         }
-        s.alertMessage = "贴住价签别动，\(probe.rawValue) × \(times)"
+        s.alertMessage = "贴住价签别动：\(probe.title)"
         session = s
         s.begin()
     }
@@ -119,34 +135,41 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
             }
             self.lines = ["UID \(Self.hex(mifare.identifier))  family \(mifare.mifareFamily.rawValue)"]
             self.show()
-            self.send(mifare, session: session)
+            // 给 CC2510 一点时间在检测到场后稳住供电，再做第一次收发。
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                self.perform(mifare, session: session)
+            }
         }
     }
 
-    private func send(_ mifare: NFCMiFareTag, session: NFCTagReaderSession) {
-        guard sent < times else {
-            finish(session)
+    private func perform(_ mifare: NFCMiFareTag, session: NFCTagReaderSession) {
+        if probe == .ndef {
+            mifare.queryNDEFStatus { status, capacity, error in
+                if let error {
+                    self.fail(session, "NDEF 查询失败：\(error.localizedDescription)")
+                    return
+                }
+                self.lines.append("NDEF status=\(status.rawValue) capacity=\(capacity) B")
+                self.finish(session)
+            }
             return
         }
-        // Android 的 NfcA.transceive 由 NFC 控制器补 CRC；iOS 要自己算，低字节在前。
-        let command = Self.crcA(probe.bytes)
-        mifare.sendMiFareCommand(commandPacket: command) { data, error in
+
+        let frame = Self.frame(probe.bytes, framing: framing)
+        lines.append("发 \(Self.hex(frame))")
+        show()
+        mifare.sendMiFareCommand(commandPacket: frame) { data, error in
             if let error {
-                self.fail(session, "第 \(self.sent + 1) 次失败：\(error.localizedDescription)")
+                self.fail(session, "命令失败：\(error.localizedDescription)")
                 return
             }
-            self.sent += 1
-            self.lines.append("第 \(self.sent) 次 \(Self.hex(data))\(Self.note(probe: self.probe, data: data))")
-            self.show()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
-                self.send(mifare, session: session)
-            }
+            self.lines.append("收 \(Self.hex(data))\(Self.note(probe: self.probe, data: data))")
+            self.finish(session)
         }
     }
 
     private func finish(_ session: NFCTagReaderSession) {
         finished = true
-        lines.append("完成 \(sent)/\(times)")
         show()
         session.alertMessage = "读完，看 App 里的结果"
         session.invalidate()
@@ -164,6 +187,17 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
         DispatchQueue.main.async { self.emit(text) }
     }
 
+    private static func frame(_ bytes: [UInt8], framing: Framing) -> Data {
+        switch framing {
+        case .none:
+            return Data(bytes)
+        case .crcLow:
+            return crcA(bytes, swap: false)
+        case .crcHigh:
+            return crcA(bytes, swap: true)
+        }
+    }
+
     private static func note(probe: Probe, data: Data) -> String {
         guard probe == .session, data.count >= 8 else { return "" }
         let nc = data[0]
@@ -178,8 +212,8 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
         data.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 
-    /// ISO/IEC 14443-A CRC，初值 0x6363，反射多项式 0x8408，低字节在前。
-    private static func crcA(_ bytes: [UInt8]) -> Data {
+    /// ISO/IEC 14443-A CRC，初值 0x6363，反射多项式 0x8408。
+    private static func crcA(_ bytes: [UInt8], swap: Bool) -> Data {
         var crc: UInt16 = 0x6363
         for byte in bytes {
             crc ^= UInt16(byte)
@@ -187,6 +221,8 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
                 crc = (crc & 1) == 1 ? (crc >> 1) ^ 0x8408 : crc >> 1
             }
         }
-        return Data(bytes + [UInt8(crc & 0xFF), UInt8(crc >> 8)])
+        let lo = UInt8(crc & 0xFF)
+        let hi = UInt8(crc >> 8)
+        return Data(bytes + (swap ? [hi, lo] : [lo, hi]))
     }
 }
