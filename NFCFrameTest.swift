@@ -63,6 +63,13 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(push.busy)
 
+                Button("换成变体图（右下角反色，验证刷新）") {
+                    push.loadVariant()
+                    log = "已换成变体图，CRC 变了；点上面按钮推送"
+                }
+                .buttonStyle(.bordered)
+                .disabled(push.busy)
+
                 ForEach(Probe.allCases) { probe in
                     Button(probe.title) {
                         reader = FrameReader(probe: probe) { log = $0 }
@@ -116,6 +123,19 @@ enum Proto {
         return img
     }
 
+    /// 右下角 8×12 反色，用来生成“不同图”验证刷新路径。
+    static func variantImage(_ base: [UInt8]) -> [UInt8] {
+        var img = base
+        guard img.count == imageBytes else { return img }
+        for row in 204..<212 {
+            for col in 92..<104 {
+                let idx = row * 13 + col / 8
+                img[idx] ^= UInt8(0x80 >> (col % 8))
+            }
+        }
+        return img
+    }
+
     static func frame(op: UInt8, id: UInt16, position: UInt16, data: [UInt8], start: Int, count: Int) -> [UInt8] {
         var f = [UInt8](repeating: 0, count: 32)
         f[0] = 0x45; f[1] = 0x50; f[2] = 0x44; f[3] = 0x31   // EPD1
@@ -142,8 +162,7 @@ enum Proto {
         return crc
     }
 
-    static func crc32(_ bytes: [UInt8]) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
+    static func crc32(_ bytes: [UInt8]) -> UInt32 {        var crc: UInt32 = 0xFFFF_FFFF
         for b in bytes {
             crc ^= UInt32(b)
             for _ in 0..<8 {
@@ -433,6 +452,16 @@ final class PushState: ObservableObject {
 
     func setBusy(_ value: Bool) {
         DispatchQueue.main.async { self.busy = value }
+    }
+
+    /// 换一张 CRC 不同的图：固件才会真正暂存并刷新。
+    func loadVariant() {
+        prepare()
+        image = Proto.variantImage(image)
+        crc = Proto.crc32(image)
+        let folded = UInt16(truncatingIfNeeded: crc ^ (crc >> 16))
+        id = folded == 0 ? 1 : folded
+        position = 0
     }
 }
 
