@@ -71,6 +71,8 @@ iPhone 打开 Release 页下载 IPA，分享给 TrollStore 安装。仓库私有
 
 ## 备注
 
+- **同图不刷新**：`image_commit` 在 `active.id == id` 时直接返回 OK，`image_begin` 也有 `active.id + crc` 的提前返回。App 的 id 由图片 CRC32 折叠而来，所以重复推同一张图只做逐块比对，不写 Flash、不刷屏；换一张 CRC 不同的图才会真正走 staging → promote → 刷屏。
 - NFC capability 不开放给免费个人账号；TrollStore 只是跳过签名，不改 Core NFC 能力边界。
 - IPA 必须是 arm64 真二进制，Windows / Linux 编不出来，只能走 Mac 或 Actions。
 - 价签侧固件需为 NFC 收图版；`nfc-bench` 只做 SRAM 回环，不落 Flash、不刷屏。
+- 实测 5,512 B 在 iPhone 上约 5 个会话传完（每个会话 10–18 s 被系统判掉），靠自动续传衔接，无需手动操作。
