@@ -1,8 +1,8 @@
 import SwiftUI
 import CoreNFC
 
-// 已确认：iOS 的 sendMiFareCommand 会自己补 CRC，App 只发裸帧。
-// 本轮加 A6 回环：轮询会话寄存器等 PTHRU 就绪 → 写 64 B SRAM → 等回复 → 3A F0 FF 读回。
+// iPhone 推图：NTAG I²C 64 B SRAM 邮箱 + 32 B EPD1 帧。
+// 已确认 iOS 的 sendMiFareCommand 会自己补 CRC，这里只发裸帧。
 
 @main
 struct NFCFrameTestApp: App {
@@ -39,8 +39,9 @@ enum Probe: String, CaseIterable, Identifiable {
 }
 
 struct ContentView: View {
-    @State private var log = "帧尾：不补 CRC。先「读会话」看 NC/NS，再跑「A6 回环」。"
+    @State private var log = "帧尾：不补 CRC。"
     @State private var reader: FrameReader?
+    @State private var pusher: PushReader?
 
     var body: some View {
         ScrollView {
@@ -50,9 +51,20 @@ struct ContentView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
+                Button("推整图 5512 B") {
+                    let image = Proto.loadImage()
+                    log = "贴住价签别动，开始传 \(image.count) B"
+                    pusher = PushReader(image: image) { log = $0 }
+                    pusher?.start()
+                }
+                .buttonStyle(.borderedProminent)
+
                 ForEach(Probe.allCases) { probe in
-                    Button(probe.title) { run(probe) }
-                        .buttonStyle(.borderedProminent)
+                    Button(probe.title) {
+                        reader = FrameReader(probe: probe) { log = $0 }
+                        reader?.start()
+                    }
+                    .buttonStyle(.bordered)
                 }
 
                 Text(NFCTagReaderSession.readingAvailable
@@ -64,12 +76,96 @@ struct ContentView: View {
             .padding()
         }
     }
+}
 
-    private func run(_ probe: Probe) {
-        reader = FrameReader(probe: probe) { log = $0 }
-        reader?.start()
+// MARK: - 协议
+
+enum Proto {
+    static let imageBytes = 5512
+    static let blockBytes = 20
+
+    static func loadImage() -> [UInt8] {
+        if let url = Bundle.main.url(forResource: "test-pattern", withExtension: "epd"),
+           let data = try? Data(contentsOf: url), data.count == imageBytes {
+            return [UInt8](data)
+        }
+        return fallbackImage()
+    }
+
+    static func fallbackImage() -> [UInt8] {
+        var img = [UInt8](repeating: 0, count: imageBytes)
+        for row in 0..<212 {
+            for col in 0..<104 {
+                let idx = row * 13 + col / 8
+                let bit = UInt8(0x80 >> (col % 8))
+                let edge = row < 4 || row >= 208 || col < 4 || col >= 100
+                let diagonal = abs(row - col * 2) < 3
+                if edge || diagonal { img[idx] |= bit }
+            }
+        }
+        for row in 80..<130 {
+            for col in 20..<84 {
+                let idx = 2756 + row * 13 + col / 8
+                img[idx] |= UInt8(0x80 >> (col % 8))
+            }
+        }
+        return img
+    }
+
+    static func frame(op: UInt8, id: UInt16, position: UInt16, data: [UInt8], start: Int, count: Int) -> [UInt8] {
+        var f = [UInt8](repeating: 0, count: 32)
+        f[0] = 0x45; f[1] = 0x50; f[2] = 0x44; f[3] = 0x31   // EPD1
+        f[4] = op
+        f[6] = UInt8(id & 0xFF); f[7] = UInt8(id >> 8)
+        f[8] = UInt8(position & 0xFF); f[9] = UInt8(position >> 8)
+        if count > 0 {
+            for i in 0..<count { f[10 + i] = data[start + i] }
+        }
+        let crc = crc16(f)
+        f[30] = UInt8(crc & 0xFF)
+        f[31] = UInt8(crc >> 8)
+        return f
+    }
+
+    static func crc16(_ bytes: [UInt8]) -> UInt16 {
+        var crc: UInt16 = 0xFFFF
+        for i in 0..<min(30, bytes.count) {
+            crc ^= UInt16(bytes[i]) << 8
+            for _ in 0..<8 {
+                crc = (crc << 1) ^ ((crc & 0x8000) != 0 ? 0x1021 : 0)
+            }
+        }
+        return crc
+    }
+
+    static func crc32(_ bytes: [UInt8]) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for b in bytes {
+            crc ^= UInt32(b)
+            for _ in 0..<8 {
+                crc = (crc >> 1) ^ ((crc & 1) == 1 ? 0xEDB8_8320 : 0)
+            }
+        }
+        return ~crc
+    }
+
+    static func u16(_ data: Data, _ i: Int) -> UInt16 {
+        UInt16(data[i]) | (UInt16(data[i + 1]) << 8)
+    }
+
+    static func valid(_ request: [UInt8], _ reply: Data) -> Bool {
+        guard reply.count >= 64 else { return false }
+        let r = [UInt8](reply)
+        guard r[0] == 0x41, r[1] == 0x43, r[2] == 0x4B, r[3] == 0x31 else { return false }
+        guard r[4] == request[4], r[6] == request[6], r[7] == request[7],
+              r[8] == request[8], r[9] == request[9] else { return false }
+        guard u16(reply, 30) == crc16(r) else { return false }
+        for i in 32..<64 where r[i] != 0 { return false }
+        return true
     }
 }
+
+// MARK: - 探针
 
 final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
     private let probe: Probe
@@ -84,17 +180,22 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
     }
 
     func start() {
+        guard let s = session("贴住价签别动：\(probe.title)") else { return }
+        session = s
+        s.begin()
+    }
+
+    private func session(_ message: String) -> NFCTagReaderSession? {
         guard NFCTagReaderSession.readingAvailable else {
             emit("Core NFC 不可用：检查 NFC capability 与 NFCReaderUsageDescription")
-            return
+            return nil
         }
         guard let s = NFCTagReaderSession(pollingOption: [.iso14443], delegate: self, queue: nil) else {
             emit("会话创建失败：检查 entitlement")
-            return
+            return nil
         }
-        s.alertMessage = "贴住价签别动：\(probe.title)"
-        session = s
-        s.begin()
+        s.alertMessage = message
+        return s
     }
 
     func tagReaderSessionDidBecomeActive(_ session: NFCTagReaderSession) {}
@@ -152,7 +253,6 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
         }
     }
 
-    // 轮询会话寄存器，等价签把 0x41 / 0x10 这一组状态摆出来。
     private func waitReady(_ mifare: NFCMiFareTag, session: NFCTagReaderSession, deadline: Date, last: String) {
         guard Date() < deadline else {
             fail(session, "10 s 内没等到 PTHRU 就绪（最后 \(last)）")
@@ -187,7 +287,7 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
     }
 
     private func writeSRAM(_ mifare: NFCMiFareTag, session: NFCTagReaderSession) {
-        let payload = Self.statusFrame + [UInt8](repeating: 0, count: 32)
+        let payload = [UInt8](repeating: 0, count: 64)
         let frame = [0xA6, 0xF0, 0xFF] + payload
         lines.append("发 A6 F0 FF + 64 B")
         show()
@@ -202,7 +302,6 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
         }
     }
 
-    // 写完后等 NC&0x41==0x40 且 NS&0x08!=0，再 3A F0 FF 读 64 B。
     private func waitReply(_ mifare: NFCMiFareTag, session: NFCTagReaderSession, deadline: Date, last: String) {
         guard Date() < deadline else {
             fail(session, "10 s 内没等到 SRAM 回复（最后 \(last)）")
@@ -291,9 +390,222 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
     private static func hex(_ data: Data) -> String {
         data.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
+}
 
-    private static let statusFrame: [UInt8] = [
-        0x45, 0x50, 0x44, 0x31, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x50, 0x49, 0x4E, 0x47, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xB8, 0x57
-    ]
+// MARK: - 整图推送
+
+final class PushReader: NSObject, NFCTagReaderSessionDelegate {
+    private let image: [UInt8]
+    private let emit: (String) -> Void
+    private var session: NFCTagReaderSession?
+    private var finished = false
+    private var started = Date()
+    private var imageId: UInt16 = 1
+    private var position = 0
+    private var lines: [String] = []
+
+    private static let beginOp: UInt8 = 1
+    private static let dataOp: UInt8 = 2
+    private static let commitOp: UInt8 = 3
+
+    init(image: [UInt8], _ emit: @escaping (String) -> Void) {
+        self.image = image
+        self.emit = emit
+    }
+
+    func start() {
+        guard NFCTagReaderSession.readingAvailable else {
+            emit("Core NFC 不可用：检查 NFC capability")
+            return
+        }
+        guard let s = NFCTagReaderSession(pollingOption: [.iso14443], delegate: self, queue: nil) else {
+            emit("会话创建失败：检查 entitlement")
+            return
+        }
+        s.alertMessage = "贴住价签别动，整图传输约 30 秒"
+        session = s
+        started = Date()
+        s.begin()
+    }
+
+    func tagReaderSessionDidBecomeActive(_ session: NFCTagReaderSession) {}
+
+    func tagReaderSession(_ session: NFCTagReaderSession, didInvalidateWithError error: Error) {
+        guard !finished else { return }
+        var out = lines
+        out.append("会话结束：\(error.localizedDescription)")
+        emit(out.joined(separator: "\n"))
+    }
+
+    func tagReaderSession(_ session: NFCTagReaderSession, didDetect tags: [NFCTag]) {
+        guard let tag = tags.first, case let .miFare(mifare) = tag else {
+            fail(session, "不是 MIFARE / Type 2 标签")
+            return
+        }
+        session.connect(to: tag) { error in
+            if let error {
+                self.fail(session, "连接失败：\(error.localizedDescription)")
+                return
+            }
+            self.imageId = UInt16.random(in: 1...0xFFFF)
+            self.lines = ["UID \(mifare.identifier.map { String(format: "%02X", $0) }.joined(separator: " "))",
+                          "id=\(self.imageId)  图 \(self.image.count) B"]
+            self.show()
+            self.sendBegin(mifare, session: session)
+        }
+    }
+
+    private func sendBegin(_ mifare: NFCMiFareTag, session: NFCTagReaderSession) {
+        let crc = Proto.crc32(image)
+        var info = [UInt8](repeating: 0, count: 6)
+        info[0] = UInt8(crc & 0xFF)
+        info[1] = UInt8((crc >> 8) & 0xFF)
+        info[2] = UInt8((crc >> 16) & 0xFF)
+        info[3] = UInt8((crc >> 24) & 0xFF)
+        info[4] = UInt8(Proto.imageBytes & 0xFF)
+        info[5] = UInt8(Proto.imageBytes >> 8)
+        let f = Proto.frame(op: Self.beginOp, id: imageId, position: 0, data: info, start: 0, count: 6)
+        exchange(mifare, f, timeout: 12) { result in
+            switch result {
+            case .success:
+                self.lines.append("BEGIN 已确认")
+                self.show()
+                self.sendNextData(mifare, session: session)
+            case .failure(let message):
+                self.fail(session, "BEGIN 失败：\(message)")
+            }
+        }
+    }
+
+    private func sendNextData(_ mifare: NFCMiFareTag, session: NFCTagReaderSession) {
+        if Date().timeIntervalSince(started) > 55 {
+            fail(session, "接近 60 s 会话上限，已中止（已传 \(position) B）")
+            return
+        }
+        guard position < image.count else {
+            sendCommit(mifare, session: session)
+            return
+        }
+        let count = min(Proto.blockBytes, image.count - position)
+        let f = Proto.frame(op: Self.dataOp, id: imageId,
+                            position: UInt16(position), data: image, start: position, count: count)
+        exchange(mifare, f, timeout: 1.2) { result in
+            switch result {
+            case .success:
+                self.position += count
+                if self.position % 200 < Proto.blockBytes {
+                    self.lines.append("DATA \(self.position)/\(Proto.imageBytes)  \(String(format: "%.1f", Date().timeIntervalSince(self.started))) s")
+                    self.show()
+                }
+                self.sendNextData(mifare, session: session)
+            case .failure(let message):
+                self.fail(session, "DATA \(self.position) 失败：\(message)（已传 \(self.position) B）")
+            }
+        }
+    }
+
+    private func sendCommit(_ mifare: NFCMiFareTag, session: NFCTagReaderSession) {
+        let f = Proto.frame(op: Self.commitOp, id: imageId, position: UInt16(image.count), data: image, start: 0, count: 0)
+        exchange(mifare, f, timeout: 4) { result in
+            switch result {
+            case .success:
+                let cost = Date().timeIntervalSince(self.started)
+                self.lines.append("COMMIT 已确认，用时 \(String(format: "%.1f", cost)) s")
+                self.lines.append("价签开始刷屏，约 24.5 s")
+                self.finish(session)
+            case .failure(let message):
+                self.fail(session, "COMMIT 失败：\(message)")
+            }
+        }
+    }
+
+    /// 一次完整交换：轮询会话寄存器 → 写 64 B SRAM → 等 ACK1 → 读回 64 B。
+    private func exchange(_ mifare: NFCMiFareTag, _ frame: [UInt8], timeout: TimeInterval,
+                          attempt: Int = 0, done: @escaping (Result<Data, String>) -> Void) {
+        var sent = false
+        var lastError = "等待回应超时"
+        let deadline = Date().addingTimeInterval(timeout)
+
+        func tick() {
+            if Date() > deadline {
+                if attempt + 1 >= 3 {
+                    done(.failure(lastError))
+                } else {
+                    exchange(mifare, frame, timeout: timeout, attempt: attempt + 1, done: done)
+                }
+                return
+            }
+            transceive(mifare, [0x3A, 0xEC, 0xED]) { regs, error in
+                if let error { lastError = error }
+                if let regs, regs.count >= 8 {
+                    let mode = regs[0] & 0x41
+                    let ns = regs[6]
+                    if mode == 0x40 && (ns & 0x08) != 0 {
+                        self.transceive(mifare, [0x3A, 0xF0, 0xFF]) { reply, error2 in
+                            if let error2 { lastError = error2 }
+                            if let reply, Proto.valid(frame, reply) {
+                                let status = reply[5]
+                                if status != 0 {
+                                    done(.failure("价签拒绝：status \(status)"))
+                                } else {
+                                    done(.success(reply))
+                                }
+                            } else {
+                                Self.after(0.003, tick)
+                            }
+                        }
+                        return
+                    }
+                    if !sent && mode == 0x41 && (ns & 0x10) == 0 {
+                        sent = true
+                        let command = [0xA6, 0xF0, 0xFF] + frame + [UInt8](repeating: 0, count: 32)
+                        self.transceive(mifare, command) { ack, error3 in
+                            if let error3 { lastError = error3 }
+                            if let ack, ack.count == 1, (ack[0] & 0x0F) != 0x0A {
+                                lastError = "SRAM 写入未确认：\(String(format: "%02X", ack[0]))"
+                            }
+                            Self.after(0.003, tick)
+                        }
+                        return
+                    }
+                }
+                Self.after(0.003, tick)
+            }
+        }
+
+        tick()
+    }
+
+    private func transceive(_ mifare: NFCMiFareTag, _ bytes: [UInt8], _ done: @escaping (Data?, String?) -> Void) {
+        mifare.sendMiFareCommand(commandPacket: Data(bytes)) { data, error in
+            if let error {
+                done(nil, error.localizedDescription)
+            } else {
+                done(data, nil)
+            }
+        }
+    }
+
+    private static func after(_ seconds: TimeInterval, _ block: @escaping () -> Void) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: block)
+    }
+
+    private func finish(_ session: NFCTagReaderSession) {
+        finished = true
+        show()
+        session.alertMessage = "传输完成"
+        session.invalidate()
+    }
+
+    private func fail(_ session: NFCTagReaderSession, _ message: String) {
+        finished = true
+        lines.append(message)
+        show()
+        session.invalidate(errorMessage: message)
+    }
+
+    private func show() {
+        let text = lines.joined(separator: "\n")
+        DispatchQueue.main.async { self.emit(text) }
+    }
 }
