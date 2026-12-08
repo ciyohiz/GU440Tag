@@ -203,24 +203,19 @@ enum Renderer {
         }
     }
 
+    /// 文字排版：不自动换行、不自动缩字号。按 \n 分行，超宽直接裁到画布边缘，
+    /// 超高的从顶部留 7 px 开始往下排，多出来的部分裁掉。
     static func textCanvas(_ spec: TextSpec, landscape: Bool) -> UIImage? {
         let work = CGSize(width: landscape ? 212 : 104, height: landscape ? 104 : 212)
         let padX: CGFloat = 7
         let padY: CGFloat = 7
         let vScale = min(max(spec.heightScale, 0.6), 1.8)
         let spacing = max(spec.lineSpacing, 0.7)
-        var font = UIFont.systemFont(ofSize: max(spec.size, 6), weight: spec.bold ? .bold : .regular)
-        var lines: [String] = []
-        var lineHeight: CGFloat = font.lineHeight * spacing
-        for _ in 0..<24 {
-            lines = wrap(spec.text, font: font, maxWidth: work.width - padX * 2)
-            lineHeight = font.lineHeight * spacing
-            if CGFloat(lines.count) * lineHeight * vScale <= work.height - padY * 2 { break }
-            if font.pointSize <= 6.5 { break }
-            font = font.withSize(max(6, font.pointSize * 0.91))
-        }
+        let font = UIFont.systemFont(ofSize: max(spec.size, 6), weight: spec.bold ? .bold : .regular)
+        let lineHeight = font.lineHeight * spacing
+        let paragraphs = spec.text.components(separatedBy: "\n")
         let style = NSMutableParagraphStyle()
-        style.alignment = spec.align == 0 ? .left : (spec.align == 2 ? .right : .center)
+        style.lineBreakMode = .byClipping
         let color: UIColor = spec.red
             ? UIColor(red: 0.72, green: 0.11, blue: 0.14, alpha: 1)
             : (spec.invert ? .white : .black)
@@ -230,12 +225,20 @@ enum Renderer {
             .paragraphStyle: style,
         ]
         // 先把整段文字画进透明底的字块，再按「字高」纵向拉伸贴到画布，字高/行距互不干扰。
-        let blockW = work.width - padX * 2
-        let blockH = max(CGFloat(lines.count) * lineHeight, 1)
-        let block = canvas(size: CGSize(width: blockW, height: blockH), opaque: false) { ctx in
+        let totalH = CGFloat(paragraphs.count) * lineHeight
+        let maxBlockH = work.height + lineHeight * 2
+        let blockH = max(min(totalH, maxBlockH), 1)
+        let blockImage = canvas(size: CGSize(width: work.width, height: blockH), opaque: false) { ctx in
             var y: CGFloat = 0
-            for line in lines {
-                (line as NSString).draw(in: CGRect(x: 0, y: y, width: blockW, height: lineHeight),
+            for para in paragraphs {
+                if y >= blockH { break }
+                let width = (para as NSString).size(withAttributes: [.font: font]).width
+                var x: CGFloat = padX
+                if spec.align == 1 { x = (work.width - width) / 2 }
+                if spec.align == 2 { x = work.width - padX - width }
+                (para as NSString).draw(in: CGRect(x: x, y: y,
+                                                   width: max(width, 1) + 2,
+                                                   height: lineHeight),
                                         withAttributes: attrs)
                 y += lineHeight
             }
@@ -244,9 +247,11 @@ enum Renderer {
             let bg: UIColor = spec.invert ? .black : .white
             ctx.cgContext.setFillColor(bg.cgColor)
             ctx.cgContext.fill(CGRect(origin: .zero, size: work))
-            let drawnH = blockH * vScale
-            block.draw(in: CGRect(x: padX, y: (work.height - drawnH) / 2,
-                                  width: blockW, height: drawnH))
+            let drawnH = totalH * vScale
+            let fits = drawnH <= work.height - padY * 2
+            let top: CGFloat = fits ? (work.height - drawnH) / 2 : padY
+            blockImage.draw(in: CGRect(x: 0, y: top,
+                                       width: work.width, height: blockH * vScale))
         }
     }
 
@@ -313,26 +318,6 @@ enum Renderer {
             return "方向自检通过：左上黑、右下红，行序自上而下"
         }
         return "方向自检不对：左上黑 \(topLeftBlack) / 左下黑 \(bottomLeftBlack) / 右下红 \(bottomRightRed) / 右上红 \(topRightRed)"
-    }
-
-    private static func wrap(_ text: String, font: UIFont, maxWidth: CGFloat) -> [String] {
-        var out: [String] = []
-        for para in text.components(separatedBy: "\n") {
-            if para.isEmpty { out.append(""); continue }
-            var line = ""
-            for ch in para {
-                let candidate = line + String(ch)
-                let width = (candidate as NSString).size(withAttributes: [.font: font]).width
-                if width > maxWidth, !line.isEmpty {
-                    out.append(line)
-                    line = String(ch)
-                } else {
-                    line = candidate
-                }
-            }
-            out.append(line)
-        }
-        return out
     }
 }
 
