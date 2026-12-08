@@ -209,7 +209,6 @@ enum Renderer {
     static func textCanvas(_ spec: TextSpec, landscape: Bool) -> UIImage? {
         let work = CGSize(width: landscape ? 212 : 104, height: landscape ? 104 : 212)
         let padX: CGFloat = 7
-        let padY: CGFloat = 7
         let vScale = min(max(spec.heightScale, 1.0), 5.0)
         let spacing = max(spec.lineSpacing, 0.7)
         let font = UIFont.systemFont(ofSize: max(spec.size, 6), weight: spec.bold ? .bold : .regular)
@@ -227,9 +226,12 @@ enum Renderer {
         ]
         // 字高拉伸必须在栅格化之前完成：把 CTM 纵向缩放后以 4× 分辨率画字，
         // 再 1:1 降采样。之前是先画好再拉伸位图，拉得越高纵向采样越稀，边缘就发糙。
-        let totalH = CGFloat(paragraphs.count) * lineHeight
+        // 块高按「墨迹高度」算，不含最后一行行高里多余的 descender/leading，
+        // 否则居中会把整块往上偏，倍数越高偏得越明显。
+        let inkH = CGFloat(max(paragraphs.count - 1, 0)) * lineHeight
+            + (font.ascender - font.descender)
         let maxBlockH = work.height / max(vScale, 0.01) + lineHeight * 2
-        let blockH = max(min(totalH, maxBlockH), 1)
+        let blockH = max(min(inkH, maxBlockH), 1)
         let blockImage = canvas(size: CGSize(width: work.width, height: blockH * vScale),
                                 opaque: false, scale: 4) { ctx in
             ctx.cgContext.scaleBy(x: 1, y: vScale)
@@ -251,9 +253,8 @@ enum Renderer {
             let bg: UIColor = spec.invert ? .black : .white
             ctx.cgContext.setFillColor(bg.cgColor)
             ctx.cgContext.fill(CGRect(origin: .zero, size: work))
-            let drawnH = totalH * vScale
-            let fits = drawnH <= work.height - padY * 2
-            let top: CGFloat = fits ? (work.height - drawnH) / 2 : padY
+            // 始终垂直居中；字高拉得比屏高还高时上下对称裁掉。
+            let top = (work.height - blockH * vScale) / 2
             ctx.cgContext.interpolationQuality = .high
             blockImage.draw(in: CGRect(x: 0, y: top,
                                        width: work.width, height: blockH * vScale))
