@@ -140,6 +140,8 @@ struct TextSpec {
     var align = 1          // 0 左 1 中 2 右
     var red = false
     var invert = false
+    var heightScale: CGFloat = 1.0   // 字高（纵向拉伸）
+    var lineSpacing: CGFloat = 1.06  // 行距（相对字体行高）
 }
 
 struct EditSpec {
@@ -205,39 +207,46 @@ enum Renderer {
         let work = CGSize(width: landscape ? 212 : 104, height: landscape ? 104 : 212)
         let padX: CGFloat = 7
         let padY: CGFloat = 7
+        let vScale = min(max(spec.heightScale, 0.6), 1.8)
+        let spacing = max(spec.lineSpacing, 0.7)
         var font = UIFont.systemFont(ofSize: max(spec.size, 6), weight: spec.bold ? .bold : .regular)
         var lines: [String] = []
-        var lineHeight: CGFloat = font.lineHeight
+        var lineHeight: CGFloat = font.lineHeight * spacing
         for _ in 0..<24 {
             lines = wrap(spec.text, font: font, maxWidth: work.width - padX * 2)
-            lineHeight = font.lineHeight * 1.06
-            if CGFloat(lines.count) * lineHeight <= work.height - padY * 2 { break }
+            lineHeight = font.lineHeight * spacing
+            if CGFloat(lines.count) * lineHeight * vScale <= work.height - padY * 2 { break }
             if font.pointSize <= 6.5 { break }
             font = font.withSize(max(6, font.pointSize * 0.91))
         }
+        let style = NSMutableParagraphStyle()
+        style.alignment = spec.align == 0 ? .left : (spec.align == 2 ? .right : .center)
         let color: UIColor = spec.red
             ? UIColor(red: 0.72, green: 0.11, blue: 0.14, alpha: 1)
             : (spec.invert ? .white : .black)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: style,
+        ]
+        // 先把整段文字画进透明底的字块，再按「字高」纵向拉伸贴到画布，字高/行距互不干扰。
+        let blockW = work.width - padX * 2
+        let blockH = max(CGFloat(lines.count) * lineHeight, 1)
+        let block = canvas(size: CGSize(width: blockW, height: blockH), opaque: false) { ctx in
+            var y: CGFloat = 0
+            for line in lines {
+                (line as NSString).draw(in: CGRect(x: 0, y: y, width: blockW, height: lineHeight),
+                                        withAttributes: attrs)
+                y += lineHeight
+            }
+        }
         return canvas(size: work) { ctx in
             let bg: UIColor = spec.invert ? .black : .white
             ctx.cgContext.setFillColor(bg.cgColor)
             ctx.cgContext.fill(CGRect(origin: .zero, size: work))
-            let style = NSMutableParagraphStyle()
-            style.alignment = spec.align == 0 ? .left : (spec.align == 2 ? .right : .center)
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: color,
-                .paragraphStyle: style,
-            ]
-            let total = CGFloat(lines.count) * lineHeight
-            var y = (work.height - total) / 2
-            for line in lines {
-                (line as NSString).draw(in: CGRect(x: padX, y: y,
-                                                   width: work.width - padX * 2,
-                                                   height: lineHeight),
-                                        withAttributes: attrs)
-                y += lineHeight
-            }
+            let drawnH = blockH * vScale
+            block.draw(in: CGRect(x: padX, y: (work.height - drawnH) / 2,
+                                  width: blockW, height: drawnH))
         }
     }
 
@@ -269,10 +278,11 @@ enum Renderer {
         }
     }
 
-    private static func canvas(size: CGSize, _ draw: @escaping (UIGraphicsImageRendererContext) -> Void) -> UIImage {
+    private static func canvas(size: CGSize, opaque: Bool = true,
+                               _ draw: @escaping (UIGraphicsImageRendererContext) -> Void) -> UIImage {
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
-        format.opaque = true
+        format.opaque = opaque
         return UIGraphicsImageRenderer(size: size, format: format).image(actions: draw)
     }
 
@@ -1506,6 +1516,26 @@ struct ContentView: View {
                 Text("\(Int(model.textSpec.size))")
                     .font(.system(size: 11, design: .monospaced))
                     .frame(width: 24)
+            }
+
+            HStack(spacing: 8) {
+                Text("字高")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Slider(value: $model.textSpec.heightScale, in: 0.7...1.8)
+                Text(String(format: "%.2fx", Double(model.textSpec.heightScale)))
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(width: 44)
+            }
+
+            HStack(spacing: 8) {
+                Text("行距")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Slider(value: $model.textSpec.lineSpacing, in: 0.8...2.2)
+                Text(String(format: "%.2fx", Double(model.textSpec.lineSpacing)))
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(width: 44)
             }
 
             HStack(spacing: 10) {
