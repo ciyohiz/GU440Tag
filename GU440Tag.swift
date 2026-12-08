@@ -1505,7 +1505,7 @@ struct ContentView: View {
                 Text("字号")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Slider(value: $model.textSpec.size, in: 8...60)
+                Slider(value: $model.textSpec.size, in: 8...84)
                 Text("\(Int(model.textSpec.size))")
                     .font(.system(size: 11, design: .monospaced))
                     .frame(width: 24)
