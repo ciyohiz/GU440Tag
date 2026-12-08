@@ -210,7 +210,7 @@ enum Renderer {
         let work = CGSize(width: landscape ? 212 : 104, height: landscape ? 104 : 212)
         let padX: CGFloat = 7
         let padY: CGFloat = 7
-        let vScale = min(max(spec.heightScale, 0.6), 1.8)
+        let vScale = min(max(spec.heightScale, 1.0), 5.0)
         let spacing = max(spec.lineSpacing, 0.7)
         let font = UIFont.systemFont(ofSize: max(spec.size, 6), weight: spec.bold ? .bold : .regular)
         let lineHeight = font.lineHeight * spacing
@@ -1514,7 +1514,7 @@ struct ContentView: View {
                 Text("字高")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Slider(value: $model.textSpec.heightScale, in: 0.7...1.8)
+                Slider(value: $model.textSpec.heightScale, in: 1.0...5.0)
                 Text(String(format: "%.2fx", Double(model.textSpec.heightScale)))
                     .font(.system(size: 11, design: .monospaced))
                     .frame(width: 44)
