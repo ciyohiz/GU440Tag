@@ -463,6 +463,16 @@ final class FrameReader: NSObject, NFCTagReaderSessionDelegate {
         }
     }
 
+    private func transceive(_ mifare: NFCMiFareTag, _ bytes: [UInt8], _ done: @escaping (Data?, String?) -> Void) {
+        mifare.sendMiFareCommand(commandPacket: Data(bytes)) { data, error in
+            if let error {
+                done(nil, error.localizedDescription)
+            } else {
+                done(data, nil)
+            }
+        }
+    }
+
     private func finish(_ session: NFCTagReaderSession) {
         finished = true
         show()
