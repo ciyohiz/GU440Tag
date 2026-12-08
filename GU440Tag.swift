@@ -194,6 +194,7 @@ enum Renderer {
         let offset = RenderMath.clamp(spec.offset, p.limit)
         return canvas(size: work) { ctx in
             let cgCtx = ctx.cgContext
+            cgCtx.interpolationQuality = .high
             cgCtx.setFillColor(UIColor.white.cgColor)
             cgCtx.fill(CGRect(origin: .zero, size: work))
             cgCtx.translateBy(x: work.width / 2 + offset.width, y: work.height / 2 + offset.height)
@@ -228,7 +229,9 @@ enum Renderer {
         let totalH = CGFloat(paragraphs.count) * lineHeight
         let maxBlockH = work.height + lineHeight * 2
         let blockH = max(min(totalH, maxBlockH), 1)
-        let blockImage = canvas(size: CGSize(width: work.width, height: blockH), opaque: false) { ctx in
+        // 字块按 3 倍分辨率栅格化，再降采样贴进 1:1 画布：曲线和笔画边缘会拿到
+        // 更细的灰度覆盖值，量化后不再出现「台阶」和粗细不匀。
+        let blockImage = canvas(size: CGSize(width: work.width, height: blockH), opaque: false, scale: 3) { ctx in
             var y: CGFloat = 0
             for para in paragraphs {
                 if y >= blockH { break }
@@ -250,6 +253,7 @@ enum Renderer {
             let drawnH = totalH * vScale
             let fits = drawnH <= work.height - padY * 2
             let top: CGFloat = fits ? (work.height - drawnH) / 2 : padY
+            ctx.cgContext.interpolationQuality = .high
             blockImage.draw(in: CGRect(x: 0, y: top,
                                        width: work.width, height: blockH * vScale))
         }
@@ -261,6 +265,7 @@ enum Renderer {
         let w = CGFloat(Codec.width), h = CGFloat(Codec.height)
         return canvas(size: CGSize(width: w, height: h)) { ctx in
             let cgCtx = ctx.cgContext
+            cgCtx.interpolationQuality = .high
             cgCtx.translateBy(x: w / 2, y: h / 2)
             cgCtx.rotate(by: .pi / 2)
             design.draw(in: CGRect(x: -design.size.width / 2, y: -design.size.height / 2,
@@ -274,6 +279,7 @@ enum Renderer {
         let w: CGFloat = 212, h: CGFloat = 104
         return canvas(size: CGSize(width: w, height: h)) { ctx in
             let cgCtx = ctx.cgContext
+            cgCtx.interpolationQuality = .high
             cgCtx.translateBy(x: w / 2, y: h / 2)
             cgCtx.rotate(by: -.pi / 2)
             physicalImage.draw(in: CGRect(x: -physicalImage.size.width / 2,
@@ -283,10 +289,10 @@ enum Renderer {
         }
     }
 
-    private static func canvas(size: CGSize, opaque: Bool = true,
+    private static func canvas(size: CGSize, opaque: Bool = true, scale: CGFloat = 1,
                                _ draw: @escaping (UIGraphicsImageRendererContext) -> Void) -> UIImage {
         let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
+        format.scale = scale
         format.opaque = opaque
         return UIGraphicsImageRenderer(size: size, format: format).image(actions: draw)
     }
