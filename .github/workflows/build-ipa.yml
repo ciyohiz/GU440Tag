@@ -22,13 +22,13 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: NFCFrameTest-ipa
-          path: build/NFCFrameTest.ipa
+          name: GU440Tag-ipa
+          path: build/GU440Tag.ipa
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: build-${{ github.run_number }}
-          body: iOS 16+，未签名，TrollStore 直装。
-          files: build/NFCFrameTest.ipa
+          body: GU440 价签 iOS 1.0.0，iOS 16+，未签名，TrollStore 直装。
+          files: build/GU440Tag.ipa

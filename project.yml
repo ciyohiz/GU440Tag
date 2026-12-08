@@ -1,28 +1,41 @@
-name: NFCFrameTest
+name: GU440Tag
 options:
   bundleIdPrefix: com.gu440
   deploymentTarget:
     iOS: "16.0"
+  createIntermediateGroups: true
 targets:
-  NFCFrameTest:
+  GU440Tag:
     type: application
     platform: iOS
     sources:
-      - NFCFrameTest.swift
+      - GU440Tag.swift
+      - path: Assets.xcassets
+        buildPhase: resources
       - path: Resources
         buildPhase: resources
     entitlements:
-      path: NFCFrameTest.entitlements
+      path: GU440Tag.entitlements
       properties:
         com.apple.developer.nfc.readersession.formats: [TAG]
     info:
       path: Info.plist
       properties:
-        NFCReaderUsageDescription: 读取价签 NTAG I²C 的会话寄存器，验证 NFC 帧通路。
+        CFBundleDisplayName: GU440 价签
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        NFCReaderUsageDescription: 贴住价签，把图片写入它的 NFC 标签。
         UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        ITSAppUsesNonExemptEncryption: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.gu440.nfcframetest
+        PRODUCT_BUNDLE_IDENTIFIER: com.gu440.tag
+        PRODUCT_NAME: GU440Tag
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # 在 macOS 上一条命令出 IPA：bash build-ipa.sh
-# 产物 build/NFCFrameTest.ipa，无签名但已注入 NFC entitlement，可直接丢给 TrollStore。
+# 产物 build/GU440Tag.ipa，无签名但已注入 NFC entitlement，可直接丢给 TrollStore。
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP_NAME="NFCFrameTest"
+APP_NAME="GU440Tag"
 BUILD_DIR="build"
 IPA="$BUILD_DIR/$APP_NAME.ipa"
 
@@ -38,4 +38,4 @@ rm -rf "$BUILD_DIR/Payload"
 
 echo
 echo "IPA: $(pwd)/$IPA"
-echo "TrollStore 里选这个文件安装。装完打开 App，看底部是不是「Core NFC 可用」。"
+echo "TrollStore 里选这个文件安装。"
