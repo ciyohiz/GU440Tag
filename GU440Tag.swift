@@ -225,13 +225,14 @@ enum Renderer {
             .foregroundColor: color,
             .paragraphStyle: style,
         ]
-        // 先把整段文字画进透明底的字块，再按「字高」纵向拉伸贴到画布，字高/行距互不干扰。
+        // 字高拉伸必须在栅格化之前完成：把 CTM 纵向缩放后以 4× 分辨率画字，
+        // 再 1:1 降采样。之前是先画好再拉伸位图，拉得越高纵向采样越稀，边缘就发糙。
         let totalH = CGFloat(paragraphs.count) * lineHeight
-        let maxBlockH = work.height + lineHeight * 2
+        let maxBlockH = work.height / max(vScale, 0.01) + lineHeight * 2
         let blockH = max(min(totalH, maxBlockH), 1)
-        // 字块按 3 倍分辨率栅格化，再降采样贴进 1:1 画布：曲线和笔画边缘会拿到
-        // 更细的灰度覆盖值，量化后不再出现「台阶」和粗细不匀。
-        let blockImage = canvas(size: CGSize(width: work.width, height: blockH), opaque: false, scale: 3) { ctx in
+        let blockImage = canvas(size: CGSize(width: work.width, height: blockH * vScale),
+                                opaque: false, scale: 4) { ctx in
+            ctx.cgContext.scaleBy(x: 1, y: vScale)
             var y: CGFloat = 0
             for para in paragraphs {
                 if y >= blockH { break }
