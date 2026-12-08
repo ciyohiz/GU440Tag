@@ -182,10 +182,12 @@ enum RenderMath {
 /// 把编辑参数画成设计画布（竖屏 104×212 / 横屏 212×104），再转成物理方向。
 enum Renderer {
     static func imageCanvas(_ image: UIImage, spec: EditSpec) -> UIImage? {
-        guard let cg = image.cgImage else { return nil }
+        guard image.cgImage != nil else { return nil }
         let work = spec.workSize
         let q = ((spec.quarter % 4) + 4) % 4
-        let size = CGSize(width: cg.width, height: cg.height)
+        // 用 image.size（已算入 EXIF 方向）而不是 cgImage 像素尺寸，
+        // 否则竖拍照片的取景框和画布比例会对不上。
+        let size = image.size
         let p = RenderMath.placement(imageSize: size, quarter: q, zoom: spec.zoom, work: work)
         let offset = RenderMath.clamp(spec.offset, p.limit)
         return canvas(size: work) { ctx in
@@ -259,6 +261,35 @@ enum Renderer {
         return UIGraphicsImageRenderer(size: size, format: format).image(actions: draw)
     }
 
+    /// 自检：画一张左上黑、右下红的画布，编码后检查载荷行序是否一致。
+    static func orientationCheck() -> String {
+        let w = CGFloat(Codec.width), h = CGFloat(Codec.height)
+        let test = canvas(size: CGSize(width: w, height: h)) { ctx in
+            let cg = ctx.cgContext
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            cg.setFillColor(UIColor.black.cgColor)
+            cg.fill(CGRect(x: 0, y: 0, width: 10, height: 10))
+            cg.setFillColor(UIColor(red: 0.72, green: 0.11, blue: 0.14, alpha: 1).cgColor)
+            cg.fill(CGRect(x: w - 10, y: h - 10, width: 10, height: 10))
+        }
+        guard let cg = test.cgImage else { return "方向自检失败：画不出位图" }
+        let bytes = Codec.encode(cg, tricolor: true, dither: false)
+        guard bytes.count == Proto.imageBytes else { return "方向自检失败：载荷 \(bytes.count) B" }
+        func ink(_ plane: Int, _ x: Int, _ y: Int) -> Bool {
+            let index = y * Codec.rowBytes + x / 8
+            return bytes[plane * Codec.planeBytes + index] & UInt8(0x80 >> (x % 8)) != 0
+        }
+        let topLeftBlack = ink(0, 2, 2)
+        let bottomLeftBlack = ink(0, 2, 209)
+        let bottomRightRed = ink(1, 101, 209)
+        let topRightRed = ink(1, 101, 2)
+        if topLeftBlack && bottomRightRed && !bottomLeftBlack && !topRightRed {
+            return "方向自检通过：左上黑、右下红，行序自上而下"
+        }
+        return "方向自检不对：左上黑 \(topLeftBlack) / 左下黑 \(bottomLeftBlack) / 右下红 \(bottomRightRed) / 右上红 \(topRightRed)"
+    }
+
     private static func wrap(_ text: String, font: UIFont, maxWidth: CGFloat) -> [String] {
         var out: [String] = []
         for para in text.components(separatedBy: "\n") {
@@ -307,9 +338,8 @@ enum Codec {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             else { return false }
             ctx.interpolationQuality = .high
-            // 换成左上原点、y 向下的坐标系，像素行号就是从上到下。
-            ctx.translateBy(x: 0, y: CGFloat(h))
-            ctx.scaleBy(x: 1, y: -1)
+            // 不能再翻转：CGContext 默认左下原点，图像顶行落在缓冲第 0 行，正是载荷要的行序。
+            // 之前多加一次 translate/scale 会把整幅图上下颠倒。
             ctx.draw(canvas, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
@@ -1117,8 +1147,11 @@ final class WriterModel: ObservableObject {
         offset = .zero
     }
 
-    func applyTemplate(_ template: TextTemplate) {
-        var spec = textSpec
+    func checkOrientation() {
+        probeLog = Renderer.orientationCheck()
+    }
+
+    func applyTemplate(_ template: TextTemplate) {        var spec = textSpec
         switch template {
         case .price:
             spec.text = "¥ 99.00"
@@ -1513,8 +1546,9 @@ struct ContentView: View {
                 }
             }
             .frame(width: 60, height: 116)
-            Text("屏上效果")
+            Text(model.landscape ? "屏上效果\n已转 90°" : "屏上效果")
                 .font(.system(size: 9))
+                .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
         }
     }
@@ -1566,6 +1600,7 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     Button("内置测试图") { model.loadTestPattern() }
                     Button("测试图变体") { model.loadVariant() }
+                    Button("方向自检") { model.checkOrientation() }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
