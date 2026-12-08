@@ -254,6 +254,21 @@ enum Renderer {
         }
     }
 
+    /// 把物理方向的屏上画面转回排版方向（横屏逆时针 90°），只用于界面预览。
+    static func designOrientation(_ physicalImage: UIImage, landscape: Bool) -> UIImage? {
+        guard landscape else { return physicalImage }
+        let w: CGFloat = 212, h: CGFloat = 104
+        return canvas(size: CGSize(width: w, height: h)) { ctx in
+            let cgCtx = ctx.cgContext
+            cgCtx.translateBy(x: w / 2, y: h / 2)
+            cgCtx.rotate(by: -.pi / 2)
+            physicalImage.draw(in: CGRect(x: -physicalImage.size.width / 2,
+                                          y: -physicalImage.size.height / 2,
+                                          width: physicalImage.size.width,
+                                          height: physicalImage.size.height))
+        }
+    }
+
     private static func canvas(size: CGSize, _ draw: @escaping (UIGraphicsImageRendererContext) -> Void) -> UIImage {
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
@@ -1092,6 +1107,7 @@ final class WriterModel: ObservableObject {
 
     let push = PushState()
     private var sourceName = ""
+    private var payloadLandscape = false
     private var pusher: PushReader?
     private var prober: FrameReader?
 
@@ -1124,6 +1140,7 @@ final class WriterModel: ObservableObject {
         }
         sourceImage = nil
         sourceName = name
+        payloadLandscape = false
         if mode != .image { mode = .image }
         apply(bytes, name: name)
     }
@@ -1134,6 +1151,7 @@ final class WriterModel: ObservableObject {
         let base = push.image.isEmpty ? Proto.loadTestPattern() : push.image
         sourceImage = nil
         sourceName = "测试图变体"
+        payloadLandscape = false
         if mode != .image { mode = .image }
         apply(Proto.variantImage(base), name: "测试图变体")
     }
@@ -1151,7 +1169,8 @@ final class WriterModel: ObservableObject {
         probeLog = Renderer.orientationCheck()
     }
 
-    func applyTemplate(_ template: TextTemplate) {        var spec = textSpec
+    func applyTemplate(_ template: TextTemplate) {
+        var spec = textSpec
         switch template {
         case .price:
             spec.text = "¥ 99.00"
@@ -1202,18 +1221,20 @@ final class WriterModel: ObservableObject {
             status = "编码失败：图像数据 \(bytes.count) B"
             return
         }
+        payloadLandscape = landscape
         apply(bytes, name: name)
     }
 
     private func apply(_ bytes: [UInt8], name: String) {
         push.setPayload(bytes)
         position = 0
-        preview = Codec.preview(bytes)
+        let physical = Codec.preview(bytes)
+        preview = Renderer.designOrientation(physical, landscape: payloadLandscape)
         let crc = push.crc
         let last = UserDefaults.standard.integer(forKey: "lastCommittedCrc")
         let same = last != 0 && UInt32(truncatingIfNeeded: last) == crc
         var text = "\(name) · 5,512 B · id \(push.id) · CRC \(String(format: "%08X", crc))"
-        if landscape { text += "\n横屏排版，输出顺时针旋转 90°" }
+        if payloadLandscape { text += "\n横屏排版，输出顺时针旋转 90°" }
         if same { text += "\n和上次推送的一样，价签不会重新刷屏" }
         status = text
     }
@@ -1243,6 +1264,7 @@ struct ContentView: View {
     @StateObject private var model = WriterModel()
     @State private var pickerItem: PhotosPickerItem?
     @State private var importing = false
+    @State private var showPreview = false
     @FocusState private var textFocused: Bool
 
     private var cropRatio: CGFloat {
@@ -1274,6 +1296,7 @@ struct ContentView: View {
             .navigationTitle("GU440 价签")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .top, spacing: 0) { progressHeader }
+            .sheet(isPresented: $showPreview) { previewSheet }
         }
         .onChange(of: pickerItem) { item in
             guard let item else { return }
@@ -1501,55 +1524,118 @@ struct ContentView: View {
     // MARK: 输出选项
 
     private var optionsCard: some View {
-        HStack(alignment: .top, spacing: 14) {
-            resultThumb
-            VStack(spacing: 10) {
-                Picker("色彩", selection: $model.tricolor) {
-                    Text("黑白红").tag(true)
-                    Text("纯黑白").tag(false)
+        Group {
+            if model.landscape {
+                VStack(spacing: 12) {
+                    resultThumb
+                    controls
                 }
-                .pickerStyle(.segmented)
-
-                Picker("方向", selection: $model.landscape) {
-                    Text("竖屏").tag(false)
-                    Text("横屏").tag(true)
-                }
-                .pickerStyle(.segmented)
-
-                HStack(spacing: 6) {
-                    Toggle("抖动", isOn: $model.dither)
-                        .font(.footnote)
-                    Spacer()
-                    Text(model.landscape ? "212 × 104 排版" : "104 × 212 排版")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+            } else {
+                HStack(alignment: .top, spacing: 14) {
+                    resultThumb
+                    controls
                 }
             }
         }
     }
 
+    private var controls: some View {
+        VStack(spacing: 10) {
+            Picker("色彩", selection: $model.tricolor) {
+                Text("黑白红").tag(true)
+                Text("纯黑白").tag(false)
+            }
+            .pickerStyle(.segmented)
+
+            Picker("方向", selection: $model.landscape) {
+                Text("竖屏").tag(false)
+                Text("横屏").tag(true)
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 6) {
+                Toggle("抖动", isOn: $model.dither)
+                    .font(.footnote)
+                Spacer()
+                Text(model.landscape ? "212 × 104 排版" : "104 × 212 排版")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private var resultThumb: some View {
-        VStack(spacing: 4) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color.black.opacity(0.12), lineWidth: 1)
+        Button {
+            showPreview = true
+        } label: {
+            VStack(spacing: 5) {
+                if model.landscape {
+                    previewSurface
+                        .aspectRatio(212.0 / 104.0, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    previewSurface
+                        .frame(width: 84, height: 168)
+                }
+                Text(model.landscape ? "屏上效果 · 212 × 104" : "屏上效果 · 104 × 212")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(model.preview == nil)
+    }
+
+    private var previewSurface: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(white: 0.97))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.black.opacity(0.12), lineWidth: 1)
+            if let preview = model.preview {
+                Image(uiImage: preview)
+                    .resizable()
+                    .interpolation(.none)
+                    .aspectRatio(preview.size.width / max(preview.size.height, 1), contentMode: .fit)
+                    .padding(6)
+            } else {
+                Image(systemName: "photo")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var previewSheet: some View {
+        NavigationStack {
+            VStack(spacing: 14) {
                 if let preview = model.preview {
                     Image(uiImage: preview)
                         .resizable()
                         .interpolation(.none)
-                        .aspectRatio(104.0 / 212.0, contentMode: .fit)
-                        .padding(5)
-                } else {
-                    Image(systemName: "photo")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .aspectRatio(preview.size.width / max(preview.size.height, 1), contentMode: .fit)
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color(white: 0.97)))
+                        .padding(.horizontal, 20)
+                }
+                Text(model.landscape
+                     ? "212 × 104 排版，写入面板时顺时针转 90°"
+                     : "104 × 212 · 5,512 B · 黑白红")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 16)
+            .navigationTitle("屏上效果")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { showPreview = false }
                 }
             }
-            .frame(width: 60, height: 116)
-            Text(model.landscape ? "屏上效果\n已转 90°" : "屏上效果")
-                .font(.system(size: 9))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
         }
     }
 
