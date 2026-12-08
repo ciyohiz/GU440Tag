@@ -341,7 +341,8 @@ enum Codec {
 
     /// 输入已经是 104 × 212 物理方向的画面，这里只做三色量化。
     /// 位序：MSB 在前，index = y * 104 + x；1 = 该色有墨。
-    static func encode(_ canvas: CGImage, tricolor: Bool, dither: Bool) -> [UInt8] {
+    /// redGain：红色浓度，越大红点越密（0.8 = 稀疏网点，2.0 = 近乎实心）。
+    static func encode(_ canvas: CGImage, tricolor: Bool, dither: Bool, redGain: Double = 1.0) -> [UInt8] {
         let w = width, h = height
         var rgba = [UInt8](repeating: 255, count: w * h * 4)
 
@@ -372,9 +373,15 @@ enum Codec {
                 let r = Double(rgba[p]), g = Double(rgba[p + 1]), b = Double(rgba[p + 2])
                 let bit = UInt8(0x80 >> (x % 8))
                 let index = planeBase + x / 8
-                if tricolor && isRed(r, g, b) {
-                    red[index] |= bit
-                    continue
+                if tricolor {
+                    let score = redScore(r, g, b)
+                    if score > 0 {
+                        // 红区做网点：置信度越高点越密，避免肤色、木色整片糊成红块；
+                        // 红区里不再打黑点，否则红黑相叠会发脏。
+                        let threshold = dither ? (bayer[y % 4][x % 4] + 0.5) / 16 : 0.5
+                        if score * redGain >= threshold { red[index] |= bit }
+                        continue
+                    }
                 }
                 let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
                 let threshold = dither ? (bayer[y % 4][x % 4] + 0.5) / 16 * 255 : 128
@@ -418,9 +425,11 @@ enum Codec {
         return UIImage(cgImage: cg)
     }
 
-    private static func isRed(_ r: Double, _ g: Double, _ b: Double) -> Bool {
-        let redness = r - max(g, b)
-        return redness >= 27 && r - g >= 29 && redness > r * 0.24
+    /// 0…1 的红色置信度（0 = 不算红）。
+    /// 用饱和度比 (r - max(g,b)) / r，而不是绝对差：肤色、木头这类 r 略高于 g/b 的颜色不会被判成红。
+    private static func redScore(_ r: Double, _ g: Double, _ b: Double) -> Double {
+        let chroma = (r - max(g, b)) / max(r, 1)
+        return min(max((chroma - 0.46) / 0.34, 0), 1)
     }
 }
 
@@ -1101,6 +1110,7 @@ final class WriterModel: ObservableObject {
     @Published var offset: CGSize = .zero { didSet { rebuild() } }
     @Published var tricolor = true { didSet { rebuild() } }
     @Published var dither = false { didSet { rebuild() } }
+    @Published var redLevel: CGFloat = 0.5 { didSet { rebuild() } }
 
     @Published var textSpec = TextSpec() { didSet { rebuild() } }
     @Published private(set) var sourceImage: UIImage?
@@ -1122,6 +1132,7 @@ final class WriterModel: ObservableObject {
     var progressPercent: Int {
         min(100, Int(Double(position) / Double(Proto.imageBytes) * 100))
     }
+    var redGain: Double { 0.8 + 1.2 * Double(redLevel) }
 
     func load(_ image: UIImage, name: String) {
         sourceImage = image
@@ -1216,7 +1227,7 @@ final class WriterModel: ObservableObject {
             status = "渲染失败：画不出 104 × 212 的位图。"
             return
         }
-        let bytes = Codec.encode(cg, tricolor: tricolor, dither: dither)
+        let bytes = Codec.encode(cg, tricolor: tricolor, dither: dither, redGain: redGain)
         guard bytes.count == Proto.imageBytes else {
             status = "编码失败：图像数据 \(bytes.count) B"
             return
@@ -1560,6 +1571,19 @@ struct ContentView: View {
                 Text(model.landscape ? "212 × 104 排版" : "104 × 212 排版")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+
+            if model.tricolor {
+                HStack(spacing: 8) {
+                    Text("红色")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Slider(value: $model.redLevel, in: 0...1)
+                    Text("\(Int(model.redLevel * 100))%")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34)
+                }
             }
         }
         .frame(maxWidth: .infinity)
