@@ -126,6 +126,160 @@ enum Proto {
     }
 }
 
+// MARK: - 排版渲染
+
+enum EditorMode: Int, Hashable {
+    case image
+    case text
+}
+
+struct TextSpec {
+    var text = "GU440\n¥ 99.00"
+    var size: CGFloat = 26
+    var bold = true
+    var align = 1          // 0 左 1 中 2 右
+    var red = false
+    var invert = false
+}
+
+struct EditSpec {
+    var quarter = 0        // 顺时针 90° 的倍数
+    var landscape = false
+    var zoom: CGFloat = 1
+    var offset = CGSize.zero
+
+    var workSize: CGSize {
+        CGSize(width: landscape ? 212 : 104, height: landscape ? 104 : 212)
+    }
+}
+
+struct Placement {
+    var display: CGSize    // 未旋转时在画布上的尺寸
+    var visual: CGSize     // 旋转后的占位
+    var limit: CGSize      // 平移上限（画布像素）
+}
+
+enum RenderMath {
+    static func placement(imageSize: CGSize, quarter: Int, zoom: CGFloat, work: CGSize) -> Placement {
+        let q = ((quarter % 4) + 4) % 4
+        let rotated = q % 2 == 0 ? imageSize : CGSize(width: imageSize.height, height: imageSize.width)
+        let base = max(work.width / max(rotated.width, 1), work.height / max(rotated.height, 1))
+        let scale = base * min(max(zoom, 1), 5)
+        let display = CGSize(width: max(imageSize.width * scale, 1),
+                             height: max(imageSize.height * scale, 1))
+        let visual = q % 2 == 0 ? display : CGSize(width: display.height, height: display.width)
+        let limit = CGSize(width: max(0, (visual.width - work.width) / 2),
+                           height: max(0, (visual.height - work.height) / 2))
+        return Placement(display: display, visual: visual, limit: limit)
+    }
+
+    static func clamp(_ value: CGSize, _ limit: CGSize) -> CGSize {
+        CGSize(width: min(max(value.width, -limit.width), limit.width),
+               height: min(max(value.height, -limit.height), limit.height))
+    }
+}
+
+/// 把编辑参数画成设计画布（竖屏 104×212 / 横屏 212×104），再转成物理方向。
+enum Renderer {
+    static func imageCanvas(_ image: UIImage, spec: EditSpec) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let work = spec.workSize
+        let q = ((spec.quarter % 4) + 4) % 4
+        let size = CGSize(width: cg.width, height: cg.height)
+        let p = RenderMath.placement(imageSize: size, quarter: q, zoom: spec.zoom, work: work)
+        let offset = RenderMath.clamp(spec.offset, p.limit)
+        return canvas(size: work) { ctx in
+            let cgCtx = ctx.cgContext
+            cgCtx.setFillColor(UIColor.white.cgColor)
+            cgCtx.fill(CGRect(origin: .zero, size: work))
+            cgCtx.translateBy(x: work.width / 2 + offset.width, y: work.height / 2 + offset.height)
+            cgCtx.rotate(by: CGFloat(q) * .pi / 2)
+            image.draw(in: CGRect(x: -p.display.width / 2, y: -p.display.height / 2,
+                                  width: p.display.width, height: p.display.height))
+        }
+    }
+
+    static func textCanvas(_ spec: TextSpec, landscape: Bool) -> UIImage? {
+        let work = CGSize(width: landscape ? 212 : 104, height: landscape ? 104 : 212)
+        let padX: CGFloat = 7
+        let padY: CGFloat = 7
+        var font = UIFont.systemFont(ofSize: max(spec.size, 6), weight: spec.bold ? .bold : .regular)
+        var lines: [String] = []
+        var lineHeight: CGFloat = font.lineHeight
+        for _ in 0..<24 {
+            lines = wrap(spec.text, font: font, maxWidth: work.width - padX * 2)
+            lineHeight = font.lineHeight * 1.06
+            if CGFloat(lines.count) * lineHeight <= work.height - padY * 2 { break }
+            if font.pointSize <= 6.5 { break }
+            font = font.withSize(max(6, font.pointSize * 0.91))
+        }
+        let color: UIColor = spec.red
+            ? UIColor(red: 0.72, green: 0.11, blue: 0.14, alpha: 1)
+            : (spec.invert ? .white : .black)
+        return canvas(size: work) { ctx in
+            let bg: UIColor = spec.invert ? .black : .white
+            ctx.cgContext.setFillColor(bg.cgColor)
+            ctx.cgContext.fill(CGRect(origin: .zero, size: work))
+            let style = NSMutableParagraphStyle()
+            style.alignment = spec.align == 0 ? .left : (spec.align == 2 ? .right : .center)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: style,
+            ]
+            let total = CGFloat(lines.count) * lineHeight
+            var y = (work.height - total) / 2
+            for line in lines {
+                (line as NSString).draw(in: CGRect(x: padX, y: y,
+                                                   width: work.width - padX * 2,
+                                                   height: lineHeight),
+                                        withAttributes: attrs)
+                y += lineHeight
+            }
+        }
+    }
+
+    /// 设计画布 → 面板物理方向；横屏整体顺时针转 90°。
+    static func physical(_ design: UIImage, landscape: Bool) -> UIImage? {
+        guard landscape else { return design }
+        let w = CGFloat(Codec.width), h = CGFloat(Codec.height)
+        return canvas(size: CGSize(width: w, height: h)) { ctx in
+            let cgCtx = ctx.cgContext
+            cgCtx.translateBy(x: w / 2, y: h / 2)
+            cgCtx.rotate(by: .pi / 2)
+            design.draw(in: CGRect(x: -design.size.width / 2, y: -design.size.height / 2,
+                                   width: design.size.width, height: design.size.height))
+        }
+    }
+
+    private static func canvas(size: CGSize, _ draw: @escaping (UIGraphicsImageRendererContext) -> Void) -> UIImage {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image(actions: draw)
+    }
+
+    private static func wrap(_ text: String, font: UIFont, maxWidth: CGFloat) -> [String] {
+        var out: [String] = []
+        for para in text.components(separatedBy: "\n") {
+            if para.isEmpty { out.append(""); continue }
+            var line = ""
+            for ch in para {
+                let candidate = line + String(ch)
+                let width = (candidate as NSString).size(withAttributes: [.font: font]).width
+                if width > maxWidth, !line.isEmpty {
+                    out.append(line)
+                    line = String(ch)
+                } else {
+                    line = candidate
+                }
+            }
+            out.append(line)
+        }
+        return out
+    }
+}
+
 // MARK: - 图像编码
 
 enum Codec {
@@ -139,11 +293,10 @@ enum Codec {
     private static let paper = (UInt8(250), UInt8(248), UInt8(243))
     private static let bayer: [[Double]] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
 
-    /// 等比铺进 104 × 212（左右各留 2 px、上下各留 3 px），居中裁切。
+    /// 输入已经是 104 × 212 物理方向的画面，这里只做三色量化。
     /// 位序：MSB 在前，index = y * 104 + x；1 = 该色有墨。
-    static func encode(_ image: UIImage, rotate: Bool, tricolor: Bool, dither: Bool) -> [UInt8] {
+    static func encode(_ canvas: CGImage, tricolor: Bool, dither: Bool) -> [UInt8] {
         let w = width, h = height
-        guard let cg = image.cgImage else { return [] }
         var rgba = [UInt8](repeating: 255, count: w * h * 4)
 
         let drawn = rgba.withUnsafeMutableBytes { raw -> Bool in
@@ -154,23 +307,10 @@ enum Codec {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             else { return false }
             ctx.interpolationQuality = .high
-            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-            // 换成左上原点、y 向下的坐标系，画完行号就是从上到下。
+            // 换成左上原点、y 向下的坐标系，像素行号就是从上到下。
             ctx.translateBy(x: 0, y: CGFloat(h))
             ctx.scaleBy(x: 1, y: -1)
-            if rotate {
-                ctx.translateBy(x: CGFloat(w) / 2, y: CGFloat(h) / 2)
-                ctx.rotate(by: .pi)
-                ctx.translateBy(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2)
-            }
-            let boxW = CGFloat(w - 4), boxH = CGFloat(h - 6)
-            let iw = CGFloat(cg.width), ih = CGFloat(cg.height)
-            let scale = min(boxW / max(iw, 1), boxH / max(ih, 1))
-            let dw = max(1, (iw * scale).rounded())
-            let dh = max(1, (ih * scale).rounded())
-            ctx.draw(cg, in: CGRect(x: (CGFloat(w) - dw) / 2, y: (CGFloat(h) - dh) / 2,
-                                    width: dw, height: dh))
+            ctx.draw(canvas, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
         guard drawn else { return [] }
@@ -900,8 +1040,9 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
 // MARK: - 视图模型
 
 final class WriterModel: ObservableObject {
+    @Published var mode: EditorMode = .image { didSet { rebuild() } }
     @Published var preview: UIImage?
-    @Published var status = "还没有图。选一张照片，或直接用内置测试图。"
+    @Published var status = "还没有画面。选一张照片，或切到「文字」直接排版。"
     @Published var log = ""
     @Published var probeLog = ""
     @Published var busy = false
@@ -909,12 +1050,17 @@ final class WriterModel: ObservableObject {
     @Published var showLog = false
     @Published var showProbe = false
 
-    @Published var rotate = false { didSet { rebuild() } }
+    @Published var quarter = 0 { didSet { rebuild() } }
+    @Published var landscape = false { didSet { rebuild() } }
+    @Published var zoom: CGFloat = 1 { didSet { rebuild() } }
+    @Published var offset: CGSize = .zero { didSet { rebuild() } }
     @Published var tricolor = true { didSet { rebuild() } }
     @Published var dither = false { didSet { rebuild() } }
 
+    @Published var textSpec = TextSpec() { didSet { rebuild() } }
+    @Published private(set) var sourceImage: UIImage?
+
     let push = PushState()
-    private var source: UIImage?
     private var sourceName = ""
     private var pusher: PushReader?
     private var prober: FrameReader?
@@ -927,10 +1073,17 @@ final class WriterModel: ObservableObject {
     var payloadSize: Int { push.image.count }
     var imageId: UInt16 { push.id }
     var imageCrc: UInt32 { push.crc }
+    var progressPercent: Int {
+        min(100, Int(Double(position) / Double(Proto.imageBytes) * 100))
+    }
 
     func load(_ image: UIImage, name: String) {
-        source = image
+        sourceImage = image
         sourceName = name
+        mode = .image
+        quarter = 0
+        zoom = 1
+        offset = .zero
         rebuild()
     }
 
@@ -939,39 +1092,96 @@ final class WriterModel: ObservableObject {
             status = "EPD 文件长度不对：\(bytes.count) B，应为 \(Proto.imageBytes) B"
             return
         }
-        source = nil
+        sourceImage = nil
         sourceName = name
-        apply(bytes)
+        if mode != .image { mode = .image }
+        apply(bytes, name: name)
     }
 
     func loadTestPattern() { loadEncoded(Proto.loadTestPattern(), name: "内置测试图") }
 
     func loadVariant() {
         let base = push.image.isEmpty ? Proto.loadTestPattern() : push.image
-        source = nil
+        sourceImage = nil
         sourceName = "测试图变体"
-        apply(Proto.variantImage(base))
+        if mode != .image { mode = .image }
+        apply(Proto.variantImage(base), name: "测试图变体")
+    }
+
+    func rotate90() {
+        quarter = (quarter + 1) % 4
+    }
+
+    func resetFraming() {
+        zoom = 1
+        offset = .zero
+    }
+
+    func applyTemplate(_ template: TextTemplate) {
+        var spec = textSpec
+        switch template {
+        case .price:
+            spec.text = "¥ 99.00"
+            spec.size = 44
+            spec.bold = true
+            spec.align = 1
+            spec.red = true
+        case .name:
+            spec.text = "GU440\n电子价签"
+            spec.size = 20
+            spec.bold = true
+            spec.align = 1
+            spec.red = false
+        case .promo:
+            spec.text = "限时特价\n原价 ¥129\n现价 ¥99"
+            spec.size = 18
+            spec.bold = true
+            spec.align = 1
+            spec.red = true
+        }
+        mode = .text
+        textSpec = spec
     }
 
     private func rebuild() {
-        guard let source else { return }
-        let bytes = Codec.encode(source, rotate: rotate, tricolor: tricolor, dither: dither)
+        if mode == .text {
+            let spec = textSpec
+            let design = Renderer.textCanvas(spec, landscape: landscape)
+            finish(design, name: "文字")
+            return
+        }
+        // 图片模式没有源图时（导入了 .epd），保留已载入的像素不动。
+        guard let sourceImage else { return }
+        let spec = EditSpec(quarter: quarter, landscape: landscape, zoom: zoom, offset: offset)
+        let design = Renderer.imageCanvas(sourceImage, spec: spec)
+        finish(design, name: sourceName.isEmpty ? "图片" : sourceName)
+    }
+
+    private func finish(_ design: UIImage?, name: String) {
+        guard let design,
+              let physical = Renderer.physical(design, landscape: landscape),
+              let cg = physical.cgImage else {
+            status = "渲染失败：画不出 104 × 212 的位图。"
+            return
+        }
+        let bytes = Codec.encode(cg, tricolor: tricolor, dither: dither)
         guard bytes.count == Proto.imageBytes else {
             status = "编码失败：图像数据 \(bytes.count) B"
             return
         }
-        apply(bytes)
+        apply(bytes, name: name)
     }
 
-    private func apply(_ bytes: [UInt8]) {
+    private func apply(_ bytes: [UInt8], name: String) {
         push.setPayload(bytes)
         position = 0
         preview = Codec.preview(bytes)
         let crc = push.crc
         let last = UserDefaults.standard.integer(forKey: "lastCommittedCrc")
         let same = last != 0 && UInt32(truncatingIfNeeded: last) == crc
-        var text = "\(sourceName) · 5,512 B · id \(push.id) · CRC \(String(format: "%08X", crc))"
-        if same { text += "\n和上次推送的内容一样，价签不会重新刷屏" }
+        var text = "\(name) · 5,512 B · id \(push.id) · CRC \(String(format: "%08X", crc))"
+        if landscape { text += "\n横屏排版，输出顺时针旋转 90°" }
+        if same { text += "\n和上次推送的一样，价签不会重新刷屏" }
         status = text
     }
 
@@ -1000,23 +1210,37 @@ struct ContentView: View {
     @StateObject private var model = WriterModel()
     @State private var pickerItem: PhotosPickerItem?
     @State private var importing = false
+    @FocusState private var textFocused: Bool
+
+    private var cropRatio: CGFloat {
+        model.landscape ? 212.0 / 104.0 : 104.0 / 212.0
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
-                    previewCard
-                    sourceRow
+                VStack(spacing: 14) {
+                    modePicker
+                    if model.mode == .text {
+                        textCard
+                    } else if model.sourceImage != nil {
+                        editorCard
+                    } else {
+                        pickCard
+                    }
                     optionsCard
                     pushCard
                     logCard
                     probeCard
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 28)
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("GU440 价签")
             .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .top, spacing: 0) { progressHeader }
         }
         .onChange(of: pickerItem) { item in
             guard let item else { return }
@@ -1044,77 +1268,266 @@ struct ContentView: View {
         }
     }
 
-    private var previewCard: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(white: 0.94))
-            if let preview = model.preview {
-                Image(uiImage: preview)
-                    .resizable()
-                    .interpolation(.none)
-                    .aspectRatio(104.0 / 212.0, contentMode: .fit)
-                    .padding(10)
-            } else {
-                VStack(spacing: 8) {
-                    Image(systemName: "tag")
-                        .font(.system(size: 40, weight: .light))
+    // MARK: 顶部进度（NFC 弹窗只挡下面，顶部始终可见）
+
+    private var progressHeader: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(model.busy ? Color.accentColor : Color.gray.opacity(0.3))
+                    .frame(width: 7, height: 7)
+                Text(model.busy ? "正在推送，贴住价签" : (model.position > 0 ? "已暂停" : "推送进度"))
+                    .font(.caption.weight(.semibold))
+                Spacer(minLength: 4)
+                Text("\(model.position) / \(Proto.imageBytes) B · \(model.progressPercent)%")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            ProgressView(value: Double(model.position), total: Double(Proto.imageBytes))
+                .tint(.accentColor)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(.regularMaterial)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var modePicker: some View {
+        Picker("模式", selection: $model.mode) {
+            Text("图片").tag(EditorMode.image)
+            Text("文字").tag(EditorMode.text)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    // MARK: 入口
+
+    private var pickCard: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(white: 0.95))
+                VStack(spacing: 10) {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: 36, weight: .light))
                     Text("104 × 212 · 黑白红")
                         .font(.footnote)
                 }
                 .foregroundStyle(.secondary)
             }
+            .frame(height: 170)
+
+            HStack(spacing: 10) {
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    Label("选图片", systemImage: "photo.on.rectangle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button {
+                    importing = true
+                } label: {
+                    Label("导入 EPD", systemImage: "doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+            .controlSize(.large)
         }
-        .frame(height: 330)
-        .frame(maxWidth: .infinity)
     }
 
-    private var sourceRow: some View {
-        HStack(spacing: 10) {
-            PhotosPicker(selection: $pickerItem, matching: .images) {
-                Label("选图片", systemImage: "photo.on.rectangle")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
+    // MARK: 图片取景
 
-            Button {
-                importing = true
-            } label: {
-                Label("导入 EPD", systemImage: "doc")
-                    .frame(maxWidth: .infinity)
+    private var editorCard: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(white: 0.95))
+                if let image = model.sourceImage {
+                    CropCanvas(image: image,
+                               quarter: model.quarter,
+                               landscape: model.landscape,
+                               zoom: $model.zoom,
+                               offset: $model.offset)
+                        .aspectRatio(cropRatio, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(8)
+                }
             }
-            .buttonStyle(.bordered)
+            .frame(height: model.landscape ? 186 : 336)
+
+            HStack(spacing: 8) {
+                Button {
+                    model.rotate90()
+                } label: {
+                    Label("旋转 90°", systemImage: "rotate.right")
+                }
+                .buttonStyle(.bordered)
+
+                Text("\(model.quarter * 90)°")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34)
+
+                Spacer()
+
+                Button {
+                    model.resetFraming()
+                } label: {
+                    Label("重置", systemImage: "arrow.counterclockwise")
+                }
+                .buttonStyle(.bordered)
+
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    Image(systemName: "photo.on.rectangle")
+                }
+                .buttonStyle(.bordered)
+            }
+            .controlSize(.small)
+
+            HStack(spacing: 10) {
+                Image(systemName: "minus.magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Slider(value: $model.zoom, in: 1...5)
+                Image(systemName: "plus.magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(String(format: "%.1fx", Double(model.zoom)))
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(width: 36)
+            }
+
+            Text("拖动画面调整取景，双指或滑块缩放，框内就是价签上看到的内容。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .controlSize(.large)
     }
+
+    // MARK: 文字排版
+
+    private var textCard: some View {
+        VStack(spacing: 12) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(white: 0.97))
+                TextEditor(text: $model.textSpec.text)
+                    .font(.system(size: 15))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .frame(height: 100)
+                    .focused($textFocused)
+            }
+            .frame(height: 112)
+
+            HStack(spacing: 8) {
+                ForEach(TextTemplate.allCases) { template in
+                    Button(template.title) { model.applyTemplate(template) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                Text("字号")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Slider(value: $model.textSpec.size, in: 8...60)
+                Text("\(Int(model.textSpec.size))")
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(width: 24)
+            }
+
+            HStack(spacing: 10) {
+                Picker("对齐", selection: $model.textSpec.align) {
+                    Image(systemName: "text.alignleft").tag(0)
+                    Image(systemName: "text.aligncenter").tag(1)
+                    Image(systemName: "text.alignright").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 150)
+
+                Toggle("加粗", isOn: $model.textSpec.bold)
+                    .font(.caption)
+
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 18) {
+                Toggle("红字", isOn: $model.textSpec.red)
+                Toggle("反色（黑底白字）", isOn: $model.textSpec.invert)
+                Spacer()
+            }
+            .font(.caption)
+        }
+    }
+
+    // MARK: 输出选项
 
     private var optionsCard: some View {
-        VStack(spacing: 12) {
-            Picker("色彩", selection: $model.tricolor) {
-                Text("黑白红").tag(true)
-                Text("纯黑白").tag(false)
-            }
-            .pickerStyle(.segmented)
+        HStack(alignment: .top, spacing: 14) {
+            resultThumb
+            VStack(spacing: 10) {
+                Picker("色彩", selection: $model.tricolor) {
+                    Text("黑白红").tag(true)
+                    Text("纯黑白").tag(false)
+                }
+                .pickerStyle(.segmented)
 
-            HStack {
-                Toggle("抖动", isOn: $model.dither)
-                Spacer()
-                Toggle("旋转 180°", isOn: $model.rotate)
+                Picker("方向", selection: $model.landscape) {
+                    Text("竖屏").tag(false)
+                    Text("横屏").tag(true)
+                }
+                .pickerStyle(.segmented)
+
+                HStack(spacing: 6) {
+                    Toggle("抖动", isOn: $model.dither)
+                        .font(.footnote)
+                    Spacer()
+                    Text(model.landscape ? "212 × 104 排版" : "104 × 212 排版")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .font(.subheadline)
         }
     }
+
+    private var resultThumb: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.12), lineWidth: 1)
+                if let preview = model.preview {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .interpolation(.none)
+                        .aspectRatio(104.0 / 212.0, contentMode: .fit)
+                        .padding(5)
+                } else {
+                    Image(systemName: "photo")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 60, height: 116)
+            Text("屏上效果")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: 推送
 
     private var pushCard: some View {
         VStack(spacing: 12) {
-            ProgressView(value: Double(model.position), total: Double(Proto.imageBytes))
-                .tint(.accentColor)
-
             Button {
                 model.startPush()
             } label: {
-                Text(model.position > 0
-                     ? "继续推送（已传 \(model.position) B）"
-                     : "推送到价签")
+                Label(model.position > 0 ? "继续推送（已传 \(model.position) B）" : "推送到价签",
+                      systemImage: "wave.3.right")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -1172,5 +1585,117 @@ struct ContentView: View {
             Label("诊断与测试图", systemImage: "stethoscope")
                 .font(.subheadline)
         }
+    }
+}
+
+// MARK: - 文字模板
+
+enum TextTemplate: String, CaseIterable, Identifiable {
+    case price
+    case name
+    case promo
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .price: return "价格"
+        case .name: return "品名"
+        case .promo: return "促销"
+        }
+    }
+}
+
+// MARK: - 取景画布
+
+struct CropCanvas: View {
+    let image: UIImage
+    let quarter: Int
+    let landscape: Bool
+    @Binding var zoom: CGFloat
+    @Binding var offset: CGSize
+
+    @State private var liveZoom: CGFloat = 1
+    @State private var liveOffset = CGSize.zero
+    @State private var liveActive = false
+    @State private var dragBase = CGSize.zero
+    @State private var pinchBase: CGFloat = 1
+
+    private var work: CGSize {
+        CGSize(width: landscape ? 212 : 104, height: landscape ? 104 : 212)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let box = geo.size
+            let s = box.width / max(work.width, 1)
+            let p = RenderMath.placement(imageSize: image.size, quarter: quarter,
+                                         zoom: liveActive ? liveZoom : zoom, work: work)
+            let limit = CGSize(width: p.limit.width * s, height: p.limit.height * s)
+            let base = liveActive
+                ? liveOffset
+                : CGSize(width: offset.width * s, height: offset.height * s)
+            let placed = RenderMath.clamp(base, limit)
+
+            ZStack {
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: p.display.width * s, height: p.display.height * s)
+                    .rotationEffect(.degrees(Double(quarter) * 90))
+                    .offset(x: placed.width, y: placed.height)
+            }
+            .frame(width: box.width, height: box.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(drag(s: s, limit: limit))
+            .simultaneousGesture(pinch(s: s, limit: limit))
+        }
+    }
+
+    private func drag(s: CGFloat, limit: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { value in
+                if !liveActive {
+                    liveActive = true
+                    liveZoom = zoom
+                    dragBase = CGSize(width: offset.width * s, height: offset.height * s)
+                    liveOffset = dragBase
+                }
+                liveOffset = RenderMath.clamp(
+                    CGSize(width: dragBase.width + value.translation.width,
+                           height: dragBase.height + value.translation.height),
+                    limit)
+            }
+            .onEnded { _ in
+                commit(s: s)
+            }
+    }
+
+    private func pinch(s: CGFloat, limit: CGSize) -> some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                if !liveActive {
+                    liveActive = true
+                    pinchBase = zoom
+                    liveZoom = zoom
+                    liveOffset = CGSize(width: offset.width * s, height: offset.height * s)
+                }
+                liveZoom = min(max(pinchBase * value, 1), 5)
+            }
+            .onEnded { _ in
+                commit(s: s)
+            }
+    }
+
+    private func commit(s: CGFloat) {
+        let p = RenderMath.placement(imageSize: image.size, quarter: quarter,
+                                     zoom: liveZoom, work: work)
+        let limit = CGSize(width: p.limit.width * s, height: p.limit.height * s)
+        let value = RenderMath.clamp(liveOffset, limit)
+        liveActive = false
+        if abs(liveZoom - zoom) > 0.001 { zoom = liveZoom }
+        offset = CGSize(width: value.width / max(s, 0.001),
+                        height: value.height / max(s, 0.001))
     }
 }
