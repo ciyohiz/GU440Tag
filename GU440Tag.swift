@@ -2324,12 +2324,11 @@ enum CalData {
                         cg.setFillColor(UIColor.black.cgColor)
                         cg.fill(CGRect(x: cx, y: cy, width: 20, height: 10))
                     }
-                    let color: UIColor = value == today ? .white : .black
-                    put(String(value), cx + 2, cy - 1.5, 8, 8, .regular, color, .left)
-                    if let mark = holidayMark(month, value, holidays) {
-                        put(mark ? "休" : "班", cx + 10, cy - 1.5, 10, 7,
-                            .regular, mark ? red : .black, .left)
-                    }
+                    let weekday = (offset + col + weekStart) % 7
+                    let color: UIColor = value == today
+                        ? .white
+                        : ((weekday == 0 || weekday == 6) ? red : .black)
+                    put(String(value), cx + 1, cy - 1.6, 18, 8.5, .regular, color, .center)
                 }
             }
 
@@ -2337,7 +2336,7 @@ enum CalData {
             if let countdown {
                 put(countdown.name, 4, 89, 140, 11, .bold, .black, .left)
                 let diff = countdown.targetDay - day
-                put(diff < 0 ? "已过\(-diff)天" : "还有\(diff)天", 150, 89, 62, 11)
+                put(diff < 0 ? "已过\(-diff)天" : "还有\(diff)天", 146, 89, 66, 11)
             }
         }
     }
