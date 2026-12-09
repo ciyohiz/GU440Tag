@@ -131,6 +131,7 @@ enum Proto {
 enum EditorMode: Int, Hashable {
     case image
     case text
+    case calendar
 }
 
 struct TextSpec {
@@ -1210,6 +1211,7 @@ final class WriterModel: ObservableObject {
     }
 
     private func rebuild() {
+        if mode == .calendar { return }
         if mode == .text {
             let spec = textSpec
             let design = Renderer.textCanvas(spec, landscape: landscape)
@@ -1276,9 +1278,12 @@ final class WriterModel: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var model = WriterModel()
+    @StateObject private var cal = CalendarModel()
     @State private var pickerItem: PhotosPickerItem?
     @State private var importing = false
     @State private var showPreview = false
+    @State private var showCalPreview = false
+    @State private var confirmErase = false
     @FocusState private var textFocused: Bool
 
     private var cropRatio: CGFloat {
@@ -1290,17 +1295,21 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     modePicker
-                    if model.mode == .text {
+                    if model.mode == .calendar {
+                        calendarCard
+                    } else if model.mode == .text {
                         textCard
                     } else if model.sourceImage != nil {
                         editorCard
                     } else {
                         pickCard
                     }
-                    optionsCard
-                    pushCard
-                    logCard
-                    probeCard
+                    if model.mode != .calendar {
+                        optionsCard
+                        pushCard
+                        logCard
+                        probeCard
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
@@ -1309,8 +1318,21 @@ struct ContentView: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("GU440 价签")
             .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .top, spacing: 0) { progressHeader }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if model.mode == .calendar {
+                    calendarHeader
+                } else {
+                    progressHeader
+                }
+            }
             .sheet(isPresented: $showPreview) { previewSheet }
+            .sheet(isPresented: $showCalPreview) { calendarPreviewSheet }
+            .alert("清除价签配置", isPresented: $confirmErase) {
+                Button("清除", role: .destructive) { cal.eraseConfig() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将清空对时、周起始、节假日与倒计时，屏幕停止自动更新。")
+            }
         }
         .onChange(of: pickerItem) { item in
             guard let item else { return }
@@ -1367,6 +1389,7 @@ struct ContentView: View {
         Picker("模式", selection: $model.mode) {
             Text("图片").tag(EditorMode.image)
             Text("文字").tag(EditorMode.text)
+            Text("日历").tag(EditorMode.calendar)
         }
         .pickerStyle(.segmented)
     }
@@ -1754,6 +1777,189 @@ struct ContentView: View {
                 .font(.subheadline)
         }
     }
+
+    // MARK: 日历
+
+    private var calendarHeader: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(cal.busy ? Color.accentColor : Color.gray.opacity(0.35))
+                .frame(width: 7, height: 7)
+            Text(cal.busy ? "正在同步，贴住价签别动" : "日历同步")
+                .font(.caption.weight(.semibold))
+            Spacer(minLength: 0)
+            Text(cal.progressText)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .background(.regularMaterial)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var calendarCard: some View {
+        VStack(spacing: 14) {
+            Button {
+                showCalPreview = true
+            } label: {
+                VStack(spacing: 5) {
+                    calendarPlate
+                    Text("屏上效果 · 212 × 104 横屏 · 农历")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(cal.preview == nil)
+
+            Picker("周起始", selection: $cal.weekStart) {
+                Text("周一起").tag(1)
+                Text("周日起").tag(0)
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: cal.weekStart) { _ in cal.rebuild() }
+
+            VStack(spacing: 10) {
+                Toggle("底栏倒计时", isOn: $cal.countdownEnabled)
+                    .font(.footnote)
+                    .onChange(of: cal.countdownEnabled) { _ in cal.rebuild() }
+
+                HStack(spacing: 8) {
+                    Text("名称")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("例如：春节", text: $cal.countdownName)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: cal.countdownName) { _ in cal.rebuild() }
+                }
+
+                HStack(spacing: 8) {
+                    Text("目标日")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    DatePicker("", selection: $cal.targetDate, displayedComponents: .date)
+                        .labelsHidden()
+                        .onChange(of: cal.targetDate) { _ in cal.rebuild() }
+                    Spacer(minLength: 0)
+                    Text(cal.countdownHint)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "calendar.badge.clock")
+                    .font(.caption2)
+                Text(cal.holidaySummary)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+
+            Button {
+                cal.sync()
+            } label: {
+                Label("同步到价签", systemImage: "wave.3.right")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(cal.busy)
+
+            HStack(spacing: 8) {
+                Button("读取价签状态") { cal.readStatus() }
+                Button("立即刷新") { cal.redraw() }
+                Button("清除配置") { confirmErase = true }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(cal.busy)
+
+            Text(cal.status)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+
+            if !cal.deviceText.isEmpty {
+                Text(cal.deviceText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.black.opacity(0.04)))
+            }
+
+            if !cal.log.isEmpty {
+                DisclosureGroup {
+                    Text(cal.log)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
+                } label: {
+                    Label("同步日志", systemImage: "text.alignleft")
+                        .font(.subheadline)
+                }
+            }
+        }
+    }
+
+    private var calendarPlate: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(white: 0.97))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.black.opacity(0.12), lineWidth: 1)
+            if let image = cal.preview {
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.none)
+                    .aspectRatio(212.0 / 104.0, contentMode: .fit)
+                    .padding(6)
+            } else {
+                Image(systemName: "calendar")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .aspectRatio(212.0 / 104.0, contentMode: .fit)
+    }
+
+    private var calendarPreviewSheet: some View {
+        NavigationStack {
+            VStack(spacing: 14) {
+                if let image = cal.preview {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.none)
+                        .aspectRatio(212.0 / 104.0, contentMode: .fit)
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color(white: 0.97)))
+                        .padding(.horizontal, 20)
+                }
+                Text("212 × 104 横屏，写入面板时顺时针转 90°")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text("预览为系统字体近似，屏上是 12 × 12 点阵字")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 16)
+            .navigationTitle("日历效果")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { showCalPreview = false }
+                }
+            }
+        }
+    }
 }
 
 // MARK: - 文字模板
@@ -1865,5 +2071,888 @@ struct CropCanvas: View {
         if abs(liveZoom - zoom) > 0.001 { zoom = liveZoom }
         offset = CGSize(width: value.width / max(s, 0.001),
                         height: value.height / max(s, 0.001))
+    }
+}
+
+// MARK: - 日历数据（与固件 calendar.c / 安卓 CalendarData 同源）
+
+enum CalData {
+    static let firstYear = 2020
+
+    /// 农历正月一（1970-01-01 起的天数），2020–2036。
+    static let lny: [Int] = [
+        18286, 18670, 19024, 19379, 19763, 20117, 20501, 20855,
+        21209, 21593, 21948, 22302, 22686, 23041, 23425, 23779, 24133,
+    ]
+
+    /// 每月大小：位 1 = 30 天，位 0 = 29 天。
+    static let lmask: [Int] = [
+        2718, 1366, 2741, 2778, 1746, 1893, 1829, 1611,
+        1623, 3243, 1370, 1390, 2921, 3922, 2898, 2853,
+    ]
+
+    /// 低 4 位闰月序号（0 无闰），高位闰月大小。
+    static let lleap: [Int] = [4, 0, 0, 2, 0, 6, 0, 0, 5, 0, 0, 3, 0, 11, 0, 0]
+
+    static let red = UIColor(red: 200.0 / 255.0, green: 16.0 / 255.0,
+                             blue: 46.0 / 255.0, alpha: 1)
+
+    static let monthNames = ["正", "二", "三", "四", "五", "六",
+                             "七", "八", "九", "十", "冬", "腊"]
+    static let dayNames = ["一", "二", "三", "四", "五", "六",
+                           "七", "八", "九", "十"]
+    static let weekdayNames = ["日", "一", "二", "三", "四", "五", "六"]
+
+    static func mod7(_ value: Int) -> Int {
+        ((value % 7) + 7) % 7
+    }
+
+    static func isLeapYear(_ year: Int) -> Bool {
+        (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    }
+
+    static func monthDays(_ year: Int, _ month: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        default: return isLeapYear(year) ? 29 : 28
+        }
+    }
+
+    /// 日序号 → [年, 月, 日]。
+    static func civilFromDays(_ days: Int) -> [Int] {
+        var rest = days
+        var year = 1970
+        while true {
+            let length = isLeapYear(year) ? 366 : 365
+            if rest < length { break }
+            rest -= length
+            year += 1
+        }
+        var month = 1
+        while month < 12 && rest >= monthDays(year, month) {
+            rest -= monthDays(year, month)
+            month += 1
+        }
+        return [year, month, rest + 1]
+    }
+
+    /// 本地日期 → 日序号（取本地年月日，按 UTC 零点折算）。
+    static func dayNumber(_ date: Date) -> Int {
+        let local = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        var parts = DateComponents()
+        parts.year = local.year
+        parts.month = local.month
+        parts.day = local.day
+        guard let base = utc.date(from: parts) else { return 0 }
+        return Int((base.timeIntervalSince1970 / 86400).rounded(.down))
+    }
+
+    /// 日序号 → 本地中午的 Date，供 DatePicker 显示。
+    static func localDate(fromDay day: Int) -> Date? {
+        let ymd = civilFromDays(day)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        var parts = DateComponents()
+        parts.year = ymd[0]
+        parts.month = ymd[1]
+        parts.day = ymd[2]
+        parts.hour = 12
+        return cal.date(from: parts)
+    }
+
+    static func lunar(_ day: Int) -> (month: Int, day: Int, leap: Bool) {
+        var value = day
+        if value < lny[0] { value = lny[0] }
+        if value >= lny[lny.count - 1] { value = lny[lny.count - 1] - 1 }
+        var index = 0
+        while index + 1 < lny.count && value >= lny[index + 1] { index += 1 }
+        var offset = value - lny[index]
+        let mask = lmask[index]
+        let leapMonth = lleap[index] & 0x0F
+        let leapBig = (lleap[index] >> 4) & 0x01
+        for month in 1...12 {
+            let length = ((mask >> (month - 1)) & 1) == 1 ? 30 : 29
+            if offset < length { return (month, offset + 1, false) }
+            offset -= length
+            if month == leapMonth {
+                let leapLength = leapBig == 1 ? 30 : 29
+                if offset < leapLength { return (month, offset + 1, true) }
+                offset -= leapLength
+            }
+        }
+        return (12, 30, false)
+    }
+
+    static func nextLunarNewYear(after day: Int) -> Int? {
+        lny.first { $0 > day }
+    }
+
+    static func lunarMonthLabel(_ month: Int, leap: Bool) -> String {
+        "农历" + (leap ? "闰" : "") + monthNames[max(0, min(11, month - 1))] + "月"
+    }
+
+    static func lunarDayLabel(_ day: Int) -> String {
+        if day <= 10 { return "初" + dayNames[max(0, min(9, day - 1))] }
+        if day <= 19 { return "十" + dayNames[max(0, min(9, day - 11))] }
+        if day == 20 { return "二十" }
+        if day <= 29 { return "廿" + dayNames[max(0, min(9, day - 21))] }
+        return "三十"
+    }
+
+    static func weekdayLabel(_ day: Int) -> String {
+        "周" + weekdayNames[mod7(day + 4)]
+    }
+
+    // 节假日：低 12 位 (月 << 8) | 日，0x1000 = 调休上班。
+    private static func restSpan(_ month: Int, _ from: Int, _ to: Int) -> [Int] {
+        (from...to).map { (month << 8) | $0 }
+    }
+
+    private static func workDay(_ month: Int, _ day: Int) -> Int {
+        ((month | 0x10) << 8) | day
+    }
+
+    /// 国办发明电〔2025〕7号（2026）与〔2026〕10号（2027）。
+    static func holidays(_ year: Int) -> [Int]? {
+        switch year {
+        case 2026:
+            var list: [Int] = []
+            list += restSpan(1, 1, 3)
+            list += restSpan(2, 15, 23)
+            list += restSpan(4, 4, 6)
+            list += restSpan(5, 1, 5)
+            list += restSpan(6, 19, 21)
+            list += restSpan(9, 25, 27)
+            list += restSpan(10, 1, 7)
+            list += [workDay(1, 4), workDay(2, 14), workDay(2, 28),
+                     workDay(5, 9), workDay(9, 20), workDay(10, 10)]
+            return list
+        case 2027:
+            var list: [Int] = []
+            list += restSpan(1, 1, 3)
+            list += restSpan(2, 5, 13)
+            list += restSpan(4, 3, 5)
+            list += restSpan(5, 1, 5)
+            list += restSpan(6, 9, 9)
+            list += restSpan(9, 15, 15)
+            list += restSpan(10, 1, 7)
+            list += [workDay(1, 31), workDay(2, 14), workDay(5, 8),
+                     workDay(9, 26), workDay(10, 9)]
+            return list
+        default:
+            return nil
+        }
+    }
+
+    /// 命中的节假日：true = 休，false = 班，nil = 普通日。
+    static func holidayMark(_ month: Int, _ day: Int, _ list: [Int]?) -> Bool? {
+        guard let list else { return nil }
+        let key = (month << 8) | day
+        for entry in list where (entry & 0x0FFF) == key {
+            return (entry & 0x1000) == 0
+        }
+        return nil
+    }
+
+    // MARK: 预览
+
+    /// 212 × 104 横屏预览，坐标与固件版面常量一致。
+    static func previewImage(day: Int, weekStart: Int, holidays: [Int]?,
+                             countdown: (name: String, targetDay: Int)?) -> UIImage {
+        let size = CGSize(width: 212, height: 104)
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            let cg = renderer.cgContext
+            UIColor.white.setFill()
+            cg.fill(CGRect(origin: .zero, size: size))
+
+            func put(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat,
+                     _ point: CGFloat, _ weight: UIFont.Weight = .regular,
+                     _ color: UIColor = .black, _ align: NSTextAlignment = .center) {
+                let style = NSMutableParagraphStyle()
+                style.alignment = align
+                style.lineBreakMode = .byClipping
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: point, weight: weight),
+                    .foregroundColor: color,
+                    .paragraphStyle: style,
+                ]
+                (text as NSString).draw(in: CGRect(x: x, y: y, width: width, height: point * 1.5),
+                                        withAttributes: attrs)
+            }
+
+            let ymd = civilFromDays(day)
+            let year = ymd[0]
+            let month = ymd[1]
+            let today = ymd[2]
+            let dim = monthDays(year, month)
+            let lunarInfo = lunar(day)
+            let offset = mod7(mod7(day - (today - 1) + 4) - weekStart)
+
+            // 左块：大日期 / 周X / 农历月 / 农历日
+            if today >= 10 {
+                put(String(today / 10), 15.5, 2, 16, 19, .bold)
+                put(String(today % 10), 33.5, 2, 16, 19, .bold)
+            } else {
+                put(String(today), 24.5, 2, 16, 19, .bold)
+            }
+            put(weekdayLabel(day), 20, 35, 25, 12)
+            put(lunarMonthLabel(lunarInfo.month, leap: lunarInfo.leap), 4, 53, 57, 12)
+            put(lunarDayLabel(lunarInfo.day), 20, 71, 25, 12)
+
+            cg.setFillColor(UIColor.black.cgColor)
+            cg.fill(CGRect(x: 66, y: 2, width: 1, height: 84))
+
+            // 右块：标题 / 周行 / 6×7 网格
+            put("\(year)年\(month)月", 70, 1, 142, 12)
+
+            for i in 0..<7 {
+                let wd = (i + weekStart) % 7
+                let color: UIColor = (wd == 0 || wd == 6) ? red : .black
+                put(weekdayNames[wd], 71 + CGFloat(i) * 20, 13, 20, 11, .regular, color)
+            }
+
+            for row in 0..<6 {
+                for col in 0..<7 {
+                    let value = row * 7 + col - offset + 1
+                    guard value >= 1, value <= dim else { continue }
+                    let cx = 71 + CGFloat(col) * 20
+                    let cy = 26 + CGFloat(row) * 10
+                    if value == today {
+                        cg.setFillColor(UIColor.black.cgColor)
+                        cg.fill(CGRect(x: cx, y: cy, width: 20, height: 10))
+                    }
+                    let color: UIColor = value == today ? .white : .black
+                    put(String(value), cx + 2, cy - 1.5, 8, 8, .regular, color, .left)
+                    if let mark = holidayMark(month, value, holidays) {
+                        put(mark ? "休" : "班", cx + 10, cy - 1.5, 10, 7,
+                            .regular, mark ? red : .black, .left)
+                    }
+                }
+            }
+
+            // 底栏：名称 + 还有N天
+            if let countdown {
+                put(countdown.name, 4, 89, 140, 11, .bold, .black, .left)
+                let diff = countdown.targetDay - day
+                put(diff < 0 ? "已过\(-diff)天" : "还有\(diff)天", 150, 89, 62, 11)
+            }
+        }
+    }
+
+    /// 倒计时名称 → 1 bpp 位图（高 16，宽 ≤ 140）。
+    static func nameBitmap(_ text: String) -> (w: Int, h: Int, stride: Int, rows: [UInt8])? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let height = 16
+        var point: CGFloat = 15
+        var width = (trimmed as NSString).size(withAttributes: [
+            .font: UIFont.systemFont(ofSize: point, weight: .bold),
+        ]).width
+        if width > 140 {
+            point = max(9, point * 140 / width)
+            width = (trimmed as NSString).size(withAttributes: [
+                .font: UIFont.systemFont(ofSize: point, weight: .bold),
+            ]).width
+        }
+        let w = max(1, min(140, Int(ceil(width)) + 1))
+        let font = UIFont.systemFont(ofSize: point, weight: .bold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor.black,
+        ]
+        let image = UIGraphicsImageRenderer(size: CGSize(width: w, height: height)).image { renderer in
+            UIColor.white.setFill()
+            renderer.fill(CGRect(x: 0, y: 0, width: w, height: height))
+            (trimmed as NSString).draw(
+                in: CGRect(x: 0, y: (CGFloat(height) - font.lineHeight) / 2,
+                           width: CGFloat(w), height: font.lineHeight),
+                withAttributes: attrs)
+        }
+        guard let cg = image.cgImage else { return nil }
+        var pixels = [UInt8](repeating: 255, count: w * height)
+        pixels.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress,
+                  let context = CGContext(data: base, width: w, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: w,
+                                          space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: height))
+        }
+        let stride = (w + 7) / 8
+        var rows = [UInt8](repeating: 0, count: stride * height)
+        for row in 0..<height {
+            for col in 0..<w where pixels[row * w + col] < 128 {
+                rows[row * stride + col / 8] |= UInt8(0x80 >> (col & 7))
+            }
+        }
+        return (w, height, stride, rows)
+    }
+}
+
+// MARK: - 日历命令（op 13 / 14 / 15）
+
+enum CalProto {
+    static let opSet: UInt8 = 13
+    static let opGet: UInt8 = 14
+    static let opCtrl: UInt8 = 15
+
+    struct Command {
+        let op: UInt8
+        let position: UInt16
+        let payload: [UInt8]
+        let block: UInt8
+    }
+
+    static func short(_ op: UInt8, _ payload: [UInt8]) -> Command {
+        Command(op: op, position: 0, payload: payload, block: 20)
+    }
+
+    static func setTime(epoch: UInt32, tz: Int, mode: UInt8) -> Command {
+        short(opSet, [
+            0x20,
+            UInt8((epoch >> 24) & 0xFF), UInt8((epoch >> 16) & 0xFF),
+            UInt8((epoch >> 8) & 0xFF), UInt8(epoch & 0xFF),
+            UInt8(bitPattern: Int8(clamping: tz)),
+            mode,
+        ])
+    }
+
+    static func setWeekStart(_ value: Int) -> Command {
+        short(opSet, [0x21, UInt8(value & 1)])
+    }
+
+    static func holidayStream(year: Int, entries: [Int]) -> [Command] {
+        var stream: [UInt8] = [
+            UInt8((year >> 8) & 0xFF), UInt8(year & 0xFF), UInt8(entries.count & 0xFF),
+        ]
+        for entry in entries {
+            stream.append(UInt8((entry >> 8) & 0xFF))
+            stream.append(UInt8(entry & 0xFF))
+        }
+        return chunks(0x23, stream)
+    }
+
+    static func clearHolidays() -> Command {
+        short(opSet, [0x23, 0xFF])
+    }
+
+    static func countdownStream(target: UInt32,
+                                name: (w: Int, h: Int, stride: Int, rows: [UInt8])) -> [Command] {
+        var stream: [UInt8] = [
+            UInt8((target >> 24) & 0xFF), UInt8((target >> 16) & 0xFF),
+            UInt8((target >> 8) & 0xFF), UInt8(target & 0xFF),
+            UInt8(name.w & 0xFF), UInt8(name.h & 0xFF),
+        ]
+        stream += name.rows
+        return chunks(0x22, stream)
+    }
+
+    static func clearCountdown() -> Command {
+        short(opSet, [0x22, 0xFF])
+    }
+
+    static func redraw() -> Command { short(opCtrl, [1]) }
+    static func erase() -> Command { short(opCtrl, [2]) }
+    static func getStatus() -> Command { short(opGet, []) }
+
+    /// 流式载荷按 47 B 一帧切，position 为流内偏移。
+    private static func chunks(_ sub: UInt8, _ stream: [UInt8]) -> [Command] {
+        var out: [Command] = []
+        var position = 0
+        while position < stream.count {
+            let count = min(47, stream.count - position)
+            var payload: [UInt8] = [sub]
+            payload.append(contentsOf: stream[position..<(position + count)])
+            out.append(Command(op: opSet, position: UInt16(position),
+                               payload: payload, block: 48))
+            position += count
+        }
+        return out
+    }
+
+    /// 帧长 12 + 块长：48 B 块 → 60 B 帧，20 B 块 → 32 B 帧。
+    static func frame(_ command: Command, id: UInt16) -> [UInt8] {
+        let total = 12 + Int(command.block)
+        var f = [UInt8](repeating: 0, count: total)
+        f[0] = 0x45; f[1] = 0x50; f[2] = 0x44; f[3] = 0x31
+        f[4] = command.op | (command.block == 48 ? 0x10 : 0x00)
+        f[6] = UInt8(id & 0xFF); f[7] = UInt8(id >> 8)
+        f[8] = UInt8(command.position & 0xFF); f[9] = UInt8(command.position >> 8)
+        for (i, value) in command.payload.enumerated() where 10 + i < total {
+            f[10 + i] = value
+        }
+        let crc = Proto.crc16(f, total - 2)
+        f[total - 2] = UInt8(crc & 0xFF)
+        f[total - 1] = UInt8(crc >> 8)
+        return f
+    }
+
+    static func valid(_ request: [UInt8], _ reply: Data) -> Bool {
+        let total = request.count
+        guard reply.count >= 64, total >= 12 else { return false }
+        let r = [UInt8](reply)
+        guard r[0] == 0x41, r[1] == 0x43, r[2] == 0x4B, r[3] == 0x31 else { return false }
+        guard r[4] == request[4], r[6] == request[6], r[7] == request[7],
+              r[8] == request[8], r[9] == request[9] else { return false }
+        guard Proto.u16(reply, total - 2) == Proto.crc16(r, total - 2) else { return false }
+        for i in total..<64 where r[i] != 0 { return false }
+        return true
+    }
+
+    static func message(_ status: UInt8) -> String {
+        switch status {
+        case 1: return "价签拒绝这条日历命令（参数无效，或固件不是日历版）。"
+        case 2: return "价签日历状态不匹配：尚未对时或传输状态已过期。"
+        case 3: return "价签收到的流分块位置不匹配，请重新同步。"
+        case 4: return "价签保存日历配置失败。"
+        case 6: return "价签正在刷新屏幕，请稍后再试。"
+        default: return "价签报告未知状态 \(status)。"
+        }
+    }
+}
+
+// MARK: - 日历状态
+
+struct CalStatus {
+    var mode = 0
+    var tz = 0
+    var weekStart = 1
+    var timeValid = false
+    var day = 0
+    var sod = 0
+    var holYear = 0
+    var holCount = 0
+    var cdDay = 0xFFFF
+    var cdW = 0
+    var cdH = 0
+    var lastDay = 0
+    var patch = 0
+    var flags = 0
+
+    /// CAL_GET 的 19 B 状态在回帧 reply[10..28]。
+    init(reply: Data) {
+        let p = [UInt8](reply)
+        func byte(_ i: Int) -> Int { i < p.count ? Int(p[i]) : 0 }
+        func be(_ i: Int) -> Int {
+            i + 1 < p.count ? (Int(p[i]) << 8) | Int(p[i + 1]) : 0
+        }
+        mode = byte(10)
+        tz = Int(Int8(truncatingIfNeeded: byte(11)))
+        weekStart = byte(12)
+        timeValid = byte(13) != 0
+        day = be(14)
+        sod = be(16)
+        holYear = be(18)
+        holCount = byte(20)
+        cdDay = be(21)
+        cdW = byte(23)
+        cdH = byte(24)
+        lastDay = be(25)
+        patch = byte(27)
+        flags = byte(28)
+    }
+
+    func describe() -> String {
+        var text = "固件补丁 \(patch) · "
+        guard timeValid else { return text + "尚未对时" }
+        let ymd = CalData.civilFromDays(day)
+        text += String(format: "设备时间 %04d-%02d-%02d %02d:%02d:%02d",
+                       ymd[0], ymd[1], ymd[2], sod / 3600, sod / 60 % 60, sod % 60)
+        text += " · 时区 \(tz >= 0 ? "+" : "")\(tz)"
+        text += weekStart == 1 ? " · 周一起" : " · 周日起"
+        text += mode == 1 ? " · 日历模式" : " · 图片模式"
+        if holCount > 0 {
+            text += " · \(holYear)年节假日 \(holCount) 天"
+        }
+        if cdDay != 0xFFFF {
+            let target = CalData.civilFromDays(cdDay)
+            text += String(format: " · 倒计时 %04d-%02d-%02d", target[0], target[1], target[2])
+        }
+        if flags & 1 != 0 { text += " · 待刷新" }
+        return text
+    }
+}
+
+// MARK: - 日历 NFC 会话
+
+final class CalendarReader: NSObject, NFCTagReaderSessionDelegate {
+    private enum Failure: Error {
+        case busy
+        case wrongState
+        case other(String)
+    }
+
+    private let commands: [CalProto.Command]
+    private let sessionId = UInt16.random(in: 1...0xFFFF)
+    private let onLog: (String) -> Void
+    private let onProgress: (Int) -> Void
+    private let onFinish: (CalStatus?, String?) -> Void
+
+    private var session: NFCTagReaderSession?
+    private var finished = false
+    private var index = 0
+    private var restarted = false
+    private var busyRetries = 0
+    private var waitingForWake = true
+    private var status: CalStatus?
+
+    init(commands: [CalProto.Command],
+         onLog: @escaping (String) -> Void,
+         onProgress: @escaping (Int) -> Void,
+         onFinish: @escaping (CalStatus?, String?) -> Void) {
+        self.commands = commands
+        self.onLog = onLog
+        self.onProgress = onProgress
+        self.onFinish = onFinish
+    }
+
+    func start() {
+        guard NFCTagReaderSession.readingAvailable else {
+            finishEarly("Core NFC 不可用：检查 NFC capability 与 entitlement。")
+            return
+        }
+        guard let created = NFCTagReaderSession(pollingOption: [.iso14443],
+                                                delegate: self, queue: nil) else {
+            finishEarly("NFC 会话创建失败。")
+            return
+        }
+        created.alertMessage = "把手机贴在已供电的价签上，保持不动。"
+        session = created
+        created.begin()
+    }
+
+    func tagReaderSessionDidBecomeActive(_ session: NFCTagReaderSession) {}
+
+    func tagReaderSession(_ session: NFCTagReaderSession, didInvalidateWithError error: Error) {
+        guard !finished else { return }
+        finished = true
+        let text: String
+        if let nfcError = error as? NFCReaderError,
+           nfcError.code == .readerSessionInvalidationErrorUserCanceled {
+            text = "已取消。"
+        } else {
+            text = "NFC 中断：\(error.localizedDescription)"
+        }
+        emitFinish(status, text)
+    }
+
+    func tagReaderSession(_ session: NFCTagReaderSession, didDetect tags: [NFCTag]) {
+        guard !finished else { return }
+        guard let first = tags.first, case let .miFare(tag) = first else {
+            session.invalidate(errorMessage: "请贴 GU440 价签。")
+            return
+        }
+        session.connect(to: first) { [weak self] error in
+            guard let self, !self.finished else { return }
+            if let error {
+                self.stop(session, message: "连接失败：\(error.localizedDescription)")
+                return
+            }
+            self.emitLog("已连接，共 \(self.commands.count) 条命令")
+            self.send(tag, session: session)
+        }
+    }
+
+    private func send(_ tag: NFCMiFareTag, session: NFCTagReaderSession) {
+        guard !finished else { return }
+        guard index < commands.count else {
+            finished = true
+            session.alertMessage = "完成"
+            session.invalidate()
+            emitFinish(status, nil)
+            return
+        }
+        let command = commands[index]
+        exchange(tag, command, attempt: 0) { [weak self] result in
+            guard let self, !self.finished else { return }
+            switch result {
+            case .success(let reply):
+                self.waitingForWake = false
+                self.busyRetries = 0
+                if command.op == CalProto.opGet, reply.count >= 29 {
+                    let value = CalStatus(reply: reply)
+                    self.status = value
+                    self.emitLog("状态：\(value.describe())")
+                }
+                self.index += 1
+                self.emitProgress(self.index)
+                self.send(tag, session: session)
+            case .failure(.busy):
+                self.busyRetries += 1
+                if self.busyRetries > 4 {
+                    self.stop(session, message: CalProto.message(6))
+                } else {
+                    self.emitLog("价签忙，120 ms 后重试")
+                    Self.after(0.12) { self.send(tag, session: session) }
+                }
+            case .failure(.wrongState):
+                if self.restarted {
+                    self.stop(session, message: "价签状态不匹配，请重新点一次同步。")
+                } else {
+                    self.restarted = true
+                    self.index = 0
+                    self.emitLog("价签传输状态过期，整段重发一次")
+                    self.send(tag, session: session)
+                }
+            case .failure(.other(let message)):
+                self.stop(session, message: message)
+            }
+        }
+    }
+
+    /// 轮询会话寄存器 → 写 64 B SRAM → 等 ACK1 → 读回邮箱。
+    private func exchange(_ tag: NFCMiFareTag, _ command: CalProto.Command, attempt: Int,
+                          done: @escaping (Result<Data, Failure>) -> Void) {
+        let frame = CalProto.frame(command, id: sessionId)
+        let baseTimeout: TimeInterval = command.op == CalProto.opCtrl ? 4.0
+            : (command.op == CalProto.opSet ? 2.5 : 1.2)
+        let timeout = waitingForWake ? 12.0 : baseTimeout
+        var sent = false
+        var lastError = "没有收到价签固件的有效回应。"
+        let deadline = Date().addingTimeInterval(timeout)
+
+        func step(_ delay: TimeInterval) {
+            if delay > 0 {
+                Self.after(delay) { step(0) }
+                return
+            }
+            guard !self.finished else { return }
+            if Date() > deadline {
+                if self.waitingForWake {
+                    done(.failure(.other("等待价签唤醒超时，请保持贴近已供电的价签。")))
+                } else if attempt + 1 < 3 {
+                    self.exchange(tag, command, attempt: attempt + 1, done: done)
+                } else {
+                    done(.failure(.other(lastError)))
+                }
+                return
+            }
+            self.transceive(tag, [0x3A, 0xEC, 0xED]) { regs, error in
+                if let error { lastError = error }
+                if let regs, regs.count >= 8 {
+                    let mode = regs[0] & 0x41
+                    let ns = regs[6]
+                    if mode == 0x40 && (ns & 0x08) != 0 {
+                        self.transceive(tag, [0x3A, 0xF0, 0xFF]) { reply, error2 in
+                            if let error2 { lastError = error2 }
+                            if let reply, CalProto.valid(frame, reply) {
+                                let code = reply[5]
+                                if code == 0 {
+                                    done(.success(reply))
+                                } else if code == 6 {
+                                    done(.failure(.busy))
+                                } else if code == 2 {
+                                    done(.failure(.wrongState))
+                                } else {
+                                    done(.failure(.other(CalProto.message(code))))
+                                }
+                            } else {
+                                step(0.002)
+                            }
+                        }
+                        return
+                    }
+                    if !sent && mode == 0x41 && (ns & 0x10) == 0 {
+                        sent = true
+                        let packet = [0xA6, 0xF0, 0xFF] + frame
+                            + [UInt8](repeating: 0, count: 64 - frame.count)
+                        self.transceive(tag, packet) { ack, error3 in
+                            if let error3 { lastError = error3 }
+                            if let ack, ack.count == 1, (ack[0] & 0x0F) != 0x0A {
+                                lastError = "SRAM 写入未确认"
+                            }
+                            step(0.002)
+                        }
+                        return
+                    }
+                }
+                step(0.002)
+            }
+        }
+
+        step(0)
+    }
+
+    private func transceive(_ tag: NFCMiFareTag, _ bytes: [UInt8],
+                           _ done: @escaping (Data?, String?) -> Void) {
+        tag.sendMiFareCommand(commandPacket: Data(bytes)) { data, error in
+            if let error {
+                done(nil, error.localizedDescription)
+            } else {
+                done(data, nil)
+            }
+        }
+    }
+
+    private func stop(_ session: NFCTagReaderSession, message: String) {
+        guard !finished else { return }
+        finished = true
+        emitLog(message)
+        session.invalidate(errorMessage: message)
+        emitFinish(status, message)
+    }
+
+    private func finishEarly(_ message: String) {
+        finished = true
+        emitFinish(nil, message)
+    }
+
+    private func emitLog(_ text: String) {
+        DispatchQueue.main.async { self.onLog(text) }
+    }
+
+    private func emitProgress(_ value: Int) {
+        DispatchQueue.main.async { self.onProgress(value) }
+    }
+
+    private func emitFinish(_ status: CalStatus?, _ error: String?) {
+        DispatchQueue.main.async { self.onFinish(status, error) }
+    }
+
+    private static func after(_ seconds: TimeInterval, _ block: @escaping () -> Void) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: block)
+    }
+}
+
+// MARK: - 日历视图模型
+
+final class CalendarModel: ObservableObject {
+    @Published var weekStart = 1
+    @Published var countdownEnabled = true
+    @Published var countdownName = "春节"
+    @Published var targetDate = Date()
+    @Published var preview: UIImage?
+    @Published var status = "贴住价签后点「同步到价签」，约 2 秒写完。"
+    @Published var progressText = "—"
+    @Published var deviceText = ""
+    @Published var log = ""
+    @Published private(set) var busy = false
+
+    private var reader: CalendarReader?
+    private var successText = ""
+
+    init() {
+        let today = CalData.dayNumber(Date())
+        if let spring = CalData.nextLunarNewYear(after: today),
+           let date = CalData.localDate(fromDay: spring) {
+            targetDate = date
+        }
+        rebuild()
+    }
+
+    var countdownHint: String {
+        guard countdownEnabled else { return "关闭" }
+        let diff = CalData.dayNumber(targetDate) - CalData.dayNumber(Date())
+        if diff > 0 { return "还有 \(diff) 天" }
+        if diff < 0 { return "已过 \(-diff) 天" }
+        return "就是今天"
+    }
+
+    var holidaySummary: String {
+        let year = CalData.civilFromDays(CalData.dayNumber(Date()))[0]
+        guard let list = CalData.holidays(year) else {
+            return "\(year) 年没有内置节假日表，同步会清掉价签上的旧表"
+        }
+        let rest = list.filter { ($0 & 0x1000) == 0 }.count
+        return "\(year) 年节假日表：休 \(rest) 天 · 班 \(list.count - rest) 天"
+    }
+
+    func rebuild() {
+        let day = CalData.dayNumber(Date())
+        var countdown: (name: String, targetDay: Int)?
+        if countdownEnabled {
+            let name = countdownName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty {
+                countdown = (name, CalData.dayNumber(targetDate))
+            }
+        }
+        let year = CalData.civilFromDays(day)[0]
+        preview = CalData.previewImage(day: day, weekStart: weekStart,
+                                       holidays: CalData.holidays(year),
+                                       countdown: countdown)
+    }
+
+    func sync() {
+        guard !busy else { return }
+        let now = Date()
+        let epoch = UInt32(clamping: Int(now.timeIntervalSince1970))
+        let rawTz = Double(TimeZone.current.secondsFromGMT(for: now)) / 3600.0
+        let tz = max(-12, min(14, Int(rawTz.rounded())))
+        let today = CalData.dayNumber(now)
+        let year = CalData.civilFromDays(today)[0]
+
+        var commands: [CalProto.Command] = [
+            CalProto.setTime(epoch: epoch, tz: tz, mode: 1),
+            CalProto.setWeekStart(weekStart),
+        ]
+        if let holidays = CalData.holidays(year) {
+            commands += CalProto.holidayStream(year: year, entries: holidays)
+        } else {
+            commands.append(CalProto.clearHolidays())
+        }
+        let name = countdownName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if countdownEnabled, !name.isEmpty, let bitmap = CalData.nameBitmap(name) {
+            let target = UInt32(clamping: max(0, CalData.dayNumber(targetDate)) * 86400)
+            commands += CalProto.countdownStream(target: target, name: bitmap)
+        } else {
+            commands.append(CalProto.clearCountdown())
+        }
+        commands.append(CalProto.getStatus())
+        run(commands, success: "同步完成，价签开始渲染并全刷（约 18 秒）。")
+    }
+
+    func readStatus() {
+        guard !busy else { return }
+        run([CalProto.getStatus()], success: "读取完成。")
+    }
+
+    func redraw() {
+        guard !busy else { return }
+        run([CalProto.redraw()], success: "已收到重绘指令，可移开手机等全刷（约 18 秒）。")
+    }
+
+    func eraseConfig() {
+        guard !busy else { return }
+        run([CalProto.erase()], success: "价签配置已清除，屏幕停止自动更新。")
+    }
+
+    private func run(_ commands: [CalProto.Command], success: String) {
+        busy = true
+        successText = success
+        log = ""
+        deviceText = ""
+        progressText = "0/\(commands.count)"
+        status = "把手机贴在已供电的价签上并保持不动。"
+        let reader = CalendarReader(
+            commands: commands,
+            onLog: { [weak self] text in
+                guard let self else { return }
+                self.log = self.log.isEmpty ? text : self.log + "\n" + text
+            },
+            onProgress: { [weak self] done in
+                self?.progressText = "\(done)/\(commands.count)"
+            },
+            onFinish: { [weak self] status, error in
+                self?.finish(status, error)
+            }
+        )
+        self.reader = reader
+        reader.start()
+    }
+
+    private func finish(_ status: CalStatus?, _ error: String?) {
+        busy = false
+        reader = nil
+        if let error {
+            self.status = error
+        } else {
+            self.status = successText
+        }
+        if let status {
+            deviceText = status.describe()
+        }
     }
 }
