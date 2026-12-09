@@ -932,6 +932,18 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                         self.show()
                         self.startTransfer(mifare, session: session)
                     case .failure(let error):
+                        if self.prefaceOnly {
+                            /* 价签已经执行（屏会自己刷），回执丢了不该判失败。 */
+                            self.lines.append("命令已发出，回执未收到（\(error.message)）")
+                            self.lines.append("约 20 秒后看屏；没变就再贴一次")
+                            self.finished = true
+                            self.show()
+                            session.alertMessage = "命令已发出，等待价签刷新"
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                                session.invalidate()
+                            }
+                            return
+                        }
                         self.fail(session, "\(self.prefaceOnly ? "下发时钟" : "关闭日历")失败：\(error.message)")
                     }
                 }
