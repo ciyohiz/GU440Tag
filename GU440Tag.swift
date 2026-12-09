@@ -936,11 +936,11 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             show()
             return
         }
-        if error.code == 6 && busyRetries < 4 {
+        if error.code == 6 && busyRetries < 12 {
             busyRetries += 1
-            lines.append("价签忙，120 ms 后重试")
+            lines.append("价签忙（可能在刷屏），第 \(busyRetries)/12 次重试")
             show()
-            Self.after(0.12) { self.sendNextData(mifare, session: session) }
+            Self.after(0.6) { self.sendNextData(mifare, session: session) }
             return
         }
         if error.code == 2 && !beginDone {
