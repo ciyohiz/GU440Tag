@@ -2312,7 +2312,7 @@ enum CalData {
                     guard value >= 1, value <= dim else { continue }
                     let cx = 71 + CGFloat(col) * 20
                     let cy = 14 + CGFloat(row) * 15
-                    let weekday = (offset + col + weekStart) % 7
+                    let weekday = (col + weekStart) % 7
                     if value == today {
                         cg.setFillColor(UIColor.black.cgColor)
                         cg.fill(CGRect(x: cx, y: cy, width: 20, height: 15))
