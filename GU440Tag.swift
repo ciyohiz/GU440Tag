@@ -1720,7 +1720,7 @@ struct ContentView: View {
             }
             DatePicker("时间", selection: $model.clockTime, displayedComponents: .hourAndMinute)
                 .datePickerStyle(.compact)
-            Text("价签只能全刷（约 18.5 秒），时间不会自己走：点一次同步，由固件整屏画出那一刻的 HH:MM 和日期，之后屏上保持，跨零点也不会被日历覆盖。")
+            Text("价签只能全刷（约 18.5 秒）：对时后固件每 5 分钟自己全刷一次更新 HH:MM，不用再贴卡；日期跨零点也会跟着走。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
