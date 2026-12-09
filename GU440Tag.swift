@@ -1124,6 +1124,9 @@ final class WriterModel: ObservableObject {
     private var payloadLandscape = false
     private var pusher: PushReader?
     private var prober: FrameReader?
+    /// 批量改状态时抑制 didSet 连锁 rebuild，避免一次选图触发五六遍全量重渲染。
+    private var updating = false
+    private var pending = false
 
     init() {
         push.onPosition = { [weak self] value in self?.position = value }
@@ -1139,13 +1142,35 @@ final class WriterModel: ObservableObject {
     var redGain: Double { 0.8 + 1.2 * Double(redLevel) }
 
     func load(_ image: UIImage, name: String) {
-        sourceImage = image
+        // 相机原图动辄 4000×3000：先降到 1400 px 长边，后续每次取景/缩放
+        // 都不用反复解码 48 MB 位图，主线程不再被几十秒的重排占住。
+        let small = WriterModel.downscaled(image, maxSide: 1400)
+        updating = true
+        sourceImage = small
         sourceName = name
         mode = .image
         quarter = 0
         zoom = 1
         offset = .zero
+        updating = false
+        pending = false
         rebuild()
+    }
+
+    /// 长边超过 maxSide 时等比缩小（EXIF 方向已由 image.size 体现）。
+    static func downscaled(_ image: UIImage, maxSide: CGFloat) -> UIImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxSide, longest > 0 else { return image }
+        let ratio = maxSide / longest
+        let target = CGSize(width: max(floor(size.width * ratio), 1),
+                            height: max(floor(size.height * ratio), 1))
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
     }
 
     func loadEncoded(_ bytes: [UInt8], name: String) {
@@ -1211,6 +1236,7 @@ final class WriterModel: ObservableObject {
     }
 
     private func rebuild() {
+        if updating { pending = true; return }
         if mode == .calendar { return }
         if mode == .text {
             let spec = textSpec
