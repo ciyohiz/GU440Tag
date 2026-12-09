@@ -2363,9 +2363,10 @@ enum CalData {
             .font: font,
             .foregroundColor: UIColor.black,
         ]
-        let image = UIGraphicsImageRenderer(size: CGSize(width: w, height: height)).image { renderer in
+        let image = UIGraphicsImageRenderer(
+            size: CGSize(width: CGFloat(w), height: CGFloat(height))).image { renderer in
             UIColor.white.setFill()
-            renderer.fill(CGRect(x: 0, y: 0, width: w, height: height))
+            renderer.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(height)))
             (trimmed as NSString).draw(
                 in: CGRect(x: 0, y: (CGFloat(height) - font.lineHeight) / 2,
                            width: CGFloat(w), height: font.lineHeight),
@@ -2379,16 +2380,16 @@ enum CalData {
                                           bitsPerComponent: 8, bytesPerRow: w,
                                           space: CGColorSpaceCreateDeviceGray(),
                                           bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
-            context.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: height))
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(height)))
         }
-        let stride = (w + 7) / 8
-        var rows = [UInt8](repeating: 0, count: stride * height)
+        let rowBytes = (w + 7) / 8
+        var rows = [UInt8](repeating: 0, count: rowBytes * height)
         for row in 0..<height {
             for col in 0..<w where pixels[row * w + col] < 128 {
-                rows[row * stride + col / 8] |= UInt8(0x80 >> (col & 7))
+                rows[row * rowBytes + col / 8] |= UInt8(0x80 >> (col & 7))
             }
         }
-        return (w, height, stride, rows)
+        return (w, height, rowBytes, rows)
     }
 }
 
