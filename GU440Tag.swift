@@ -1331,7 +1331,7 @@ struct ContentView: View {
                 Button("清除", role: .destructive) { cal.eraseConfig() }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将清空对时、周起始、节假日与倒计时，屏幕停止自动更新。")
+                Text("将清空对时、周起始与自定义文字，屏幕停止自动更新。")
             }
         }
         .onChange(of: pickerItem) { item in
@@ -1806,7 +1806,7 @@ struct ContentView: View {
             } label: {
                 VStack(spacing: 5) {
                     calendarPlate
-                    Text("屏上效果 · 212 × 104 横屏 · 农历")
+                    Text("屏上效果 · 212 × 104 横屏")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
@@ -1822,40 +1822,23 @@ struct ContentView: View {
             .onChange(of: cal.weekStart) { _ in cal.rebuild() }
 
             VStack(spacing: 10) {
-                Toggle("底栏倒计时", isOn: $cal.countdownEnabled)
+                Toggle("底栏文字", isOn: $cal.textEnabled)
                     .font(.footnote)
-                    .onChange(of: cal.countdownEnabled) { _ in cal.rebuild() }
+                    .onChange(of: cal.textEnabled) { _ in cal.rebuild() }
 
                 HStack(spacing: 8) {
-                    Text("名称")
+                    Text("内容")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    TextField("例如：春节", text: $cal.countdownName)
+                    TextField("例如：元旦快乐", text: $cal.textValue)
                         .textFieldStyle(.roundedBorder)
-                        .onChange(of: cal.countdownName) { _ in cal.rebuild() }
+                        .onChange(of: cal.textValue) { _ in cal.rebuild() }
                 }
 
-                HStack(spacing: 8) {
-                    Text("目标日")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    DatePicker("", selection: $cal.targetDate, displayedComponents: .date)
-                        .labelsHidden()
-                        .onChange(of: cal.targetDate) { _ in cal.rebuild() }
-                    Spacer(minLength: 0)
-                    Text(cal.countdownHint)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack(spacing: 6) {
-                Image(systemName: "calendar.badge.clock")
-                    .font(.caption2)
-                Text(cal.holidaySummary)
+                Text("宋体 15 px，宽 ≤ 65 px，超宽自动缩字号")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Button {
@@ -1945,7 +1928,7 @@ struct ContentView: View {
                 Text("212 × 104 横屏，写入面板时顺时针转 90°")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                Text("预览为系统字体近似，屏上是 12 × 12 点阵字")
+                Text("预览为系统字体近似，屏上数字为 10×16 / 8×14 点阵")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -2260,8 +2243,8 @@ enum CalData {
     // MARK: 预览
 
     /// 212 × 104 横屏预览，坐标与固件版面常量一致（v1.2.11 版式）。
-    static func previewImage(day: Int, weekStart: Int, holidays: [Int]?,
-                             countdown: (name: String, targetDay: Int)?) -> UIImage {
+    static func previewImage(day: Int, weekStart: Int,
+                             text: (w: Int, h: Int, data: [UInt8])? = nil) -> UIImage {
         let size = CGSize(width: 212, height: 104)
         return UIGraphicsImageRenderer(size: size).image { renderer in
             let cg = renderer.cgContext
@@ -2295,20 +2278,22 @@ enum CalData {
             let month = ymd[1]
             let today = ymd[2]
             let dim = monthDays(year, month)
-            let lunarInfo = lunar(day)
             let offset = mod7(mod7(day - (today - 1) + 4) - weekStart)
 
-            // 左块：星期X / 农历月 / 农历日 / 年月 / 倒计时
-            put(weekdayLabel(day), 0, 4, 65, 12)
-            put(lunarMonthLabel(lunarInfo.month, leap: lunarInfo.leap), 0, 24, 65, 12)
-            put(lunarDayLabel(lunarInfo.day), 0, 44, 65, 12)
-            put("\(year)年\(month)月", 0, 64, 65, 12)
+            // 左块：YYYY-MM（y 34）/ 星期X（y 58）/ 自定义文字（y 76）
+            put(String(format: "%04d-%02d", year, month), 0, 34, 65, 16)
+            put(weekdayLabel(day), 0, 58, 65, 12)
 
-            if let countdown {
-                put(countdown.name, 4, 84, 33, 15, .black, .left)
-                let diff = countdown.targetDay - day
-                let value = abs(diff)
-                put("\(value)天", 38, 87, 27, 11, .black, .center)
+            if let text {
+                let tx = (65 - CGFloat(text.w)) / 2
+                cg.setFillColor(UIColor.black.cgColor)
+                for col in 0..<text.w {
+                    let bits = (UInt16(text.data[col * 2]) << 8) | UInt16(text.data[col * 2 + 1])
+                    for yy in 0..<text.h where bits & (0x8000 >> UInt16(yy)) != 0 {
+                        cg.fill(CGRect(x: tx + CGFloat(col), y: 76 + CGFloat(yy),
+                                       width: 1, height: 1))
+                    }
+                }
             }
 
             cg.setFillColor(UIColor.black.cgColor)
@@ -2341,8 +2326,8 @@ enum CalData {
         }
     }
 
-    /// 倒计时名称 → 1 bpp 位图（高 16，宽 ≤ 140）。
-    static func nameBitmap(_ text: String) -> (w: Int, h: Int, stride: Int, rows: [UInt8])? {
+    /// 底部自定义文字 → 1 bpp 列优先位图（w ≤ 65，h = 16，每列 2 B 高位对齐）。
+    static func textBitmap(_ text: String) -> (w: Int, h: Int, data: [UInt8])? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let height = 16
@@ -2355,13 +2340,13 @@ enum CalData {
         var width = (trimmed as NSString).size(withAttributes: [
             .font: songtiBold(point),
         ]).width
-        if width > 34 {
-            point = max(7, point * 34 / width)
+        if width > 63 {
+            point = max(6, point * 63 / width)
             width = (trimmed as NSString).size(withAttributes: [
                 .font: songtiBold(point),
             ]).width
         }
-        let w = max(1, min(34, Int(ceil(width)) + 1))
+        let w = max(1, min(65, Int(ceil(width)) + 1))
         let font = songtiBold(point)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -2386,14 +2371,16 @@ enum CalData {
                                           bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
             context.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(height)))
         }
-        let rowBytes = (w + 7) / 8
-        var rows = [UInt8](repeating: 0, count: rowBytes * height)
-        for row in 0..<height {
-            for col in 0..<w where pixels[row * w + col] < 128 {
-                rows[row * rowBytes + col / 8] |= UInt8(0x80 >> (col & 7))
+        var data = [UInt8](repeating: 0, count: w * 2)
+        for col in 0..<w {
+            var bits: UInt16 = 0
+            for row in 0..<height where pixels[row * w + col] < 128 {
+                bits |= UInt16(0x8000 >> UInt16(row))
             }
+            data[col * 2] = UInt8(bits >> 8)
+            data[col * 2 + 1] = UInt8(bits & 0xFF)
         }
-        return (w, height, rowBytes, rows)
+        return (w, height, data)
     }
 }
 
@@ -2429,33 +2416,15 @@ enum CalProto {
         short(opSet, [0x21, UInt8(value & 1)])
     }
 
-    static func holidayStream(year: Int, entries: [Int]) -> [Command] {
-        var stream: [UInt8] = [
-            UInt8((year >> 8) & 0xFF), UInt8(year & 0xFF), UInt8(entries.count & 0xFF),
-        ]
-        for entry in entries {
-            stream.append(UInt8((entry >> 8) & 0xFF))
-            stream.append(UInt8(entry & 0xFF))
-        }
-        return chunks(0x23, stream)
-    }
-
-    static func clearHolidays() -> Command {
-        short(opSet, [0x23, 0xFF])
-    }
-
-    static func countdownStream(target: UInt32,
-                                name: (w: Int, h: Int, stride: Int, rows: [UInt8])) -> [Command] {
-        var stream: [UInt8] = [
-            UInt8((target >> 24) & 0xFF), UInt8((target >> 16) & 0xFF),
-            UInt8((target >> 8) & 0xFF), UInt8(target & 0xFF),
-            UInt8(name.w & 0xFF), UInt8(name.h & 0xFF),
-        ]
-        stream += name.rows
+    /// 0x22 文字位图流：epoch(4, 固定 0) + w + h + 列优先 2B/列。
+    static func textStream(_ text: (w: Int, h: Int, data: [UInt8])) -> [Command] {
+        var stream: [UInt8] = [0, 0, 0, 0,
+                               UInt8(text.w & 0xFF), UInt8(text.h & 0xFF)]
+        stream += text.data
         return chunks(0x22, stream)
     }
 
-    static func clearCountdown() -> Command {
+    static func clearText() -> Command {
         short(opSet, [0x22, 0xFF])
     }
 
@@ -2569,13 +2538,6 @@ struct CalStatus {
         text += " · 时区 \(tz >= 0 ? "+" : "")\(tz)"
         text += weekStart == 1 ? " · 周一起" : " · 周日起"
         text += mode == 1 ? " · 日历模式" : " · 图片模式"
-        if holCount > 0 {
-            text += " · \(holYear)年节假日 \(holCount) 天"
-        }
-        if cdDay != 0xFFFF {
-            let target = CalData.civilFromDays(cdDay)
-            text += String(format: " · 倒计时 %04d-%02d-%02d", target[0], target[1], target[2])
-        }
         if flags & 1 != 0 { text += " · 待刷新" }
         if flags & 2 != 0 {
             let e = (flags >> 3) & 0x0F
@@ -2830,9 +2792,8 @@ final class CalendarReader: NSObject, NFCTagReaderSessionDelegate {
 
 final class CalendarModel: ObservableObject {
     @Published var weekStart = 1
-    @Published var countdownEnabled = true
-    @Published var countdownName = "春节"
-    @Published var targetDate = Date()
+    @Published var textEnabled = true
+    @Published var textValue = "元旦快乐"
     @Published var preview: UIImage?
     @Published var status = "贴住价签后点「同步到价签」，约 2 秒写完。"
     @Published var progressText = "—"
@@ -2844,44 +2805,19 @@ final class CalendarModel: ObservableObject {
     private var successText = ""
 
     init() {
-        let today = CalData.dayNumber(Date())
-        if let spring = CalData.nextLunarNewYear(after: today),
-           let date = CalData.localDate(fromDay: spring) {
-            targetDate = date
-        }
         rebuild()
-    }
-
-    var countdownHint: String {
-        guard countdownEnabled else { return "关闭" }
-        let diff = CalData.dayNumber(targetDate) - CalData.dayNumber(Date())
-        if diff > 0 { return "还有 \(diff) 天" }
-        if diff < 0 { return "已过 \(-diff) 天" }
-        return "就是今天"
-    }
-
-    var holidaySummary: String {
-        let year = CalData.civilFromDays(CalData.dayNumber(Date()))[0]
-        guard let list = CalData.holidays(year) else {
-            return "\(year) 年没有内置节假日表，同步会清掉价签上的旧表"
-        }
-        let rest = list.filter { ($0 & 0x1000) == 0 }.count
-        return "\(year) 年节假日表：休 \(rest) 天 · 班 \(list.count - rest) 天"
     }
 
     func rebuild() {
         let day = CalData.dayNumber(Date())
-        var countdown: (name: String, targetDay: Int)?
-        if countdownEnabled {
-            let name = countdownName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !name.isEmpty {
-                countdown = (name, CalData.dayNumber(targetDate))
+        var text: (w: Int, h: Int, data: [UInt8])?
+        if textEnabled {
+            let value = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty {
+                text = CalData.textBitmap(value)
             }
         }
-        let year = CalData.civilFromDays(day)[0]
-        preview = CalData.previewImage(day: day, weekStart: weekStart,
-                                       holidays: CalData.holidays(year),
-                                       countdown: countdown)
+        preview = CalData.previewImage(day: day, weekStart: weekStart, text: text)
     }
 
     func sync() {
@@ -2890,24 +2826,15 @@ final class CalendarModel: ObservableObject {
         let epoch = UInt32(clamping: Int(now.timeIntervalSince1970))
         let rawTz = Double(TimeZone.current.secondsFromGMT(for: now)) / 3600.0
         let tz = max(-12, min(14, Int(rawTz.rounded())))
-        let today = CalData.dayNumber(now)
-        let year = CalData.civilFromDays(today)[0]
-
         var commands: [CalProto.Command] = [
             CalProto.setTime(epoch: epoch, tz: tz, mode: 1),
             CalProto.setWeekStart(weekStart),
         ]
-        if let holidays = CalData.holidays(year) {
-            commands += CalProto.holidayStream(year: year, entries: holidays)
+        let value = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if textEnabled, !value.isEmpty, let bitmap = CalData.textBitmap(value) {
+            commands += CalProto.textStream(bitmap)
         } else {
-            commands.append(CalProto.clearHolidays())
-        }
-        let name = countdownName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if countdownEnabled, !name.isEmpty, let bitmap = CalData.nameBitmap(name) {
-            let target = UInt32(clamping: max(0, CalData.dayNumber(targetDate)) * 86400)
-            commands += CalProto.countdownStream(target: target, name: bitmap)
-        } else {
-            commands.append(CalProto.clearCountdown())
+            commands.append(CalProto.clearText())
         }
         commands.append(CalProto.getStatus())
         run(commands, success: "同步完成，价签开始渲染并全刷（约 18 秒）。")
