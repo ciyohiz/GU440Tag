@@ -1363,12 +1363,19 @@ struct ContentView: View {
         .onChange(of: pickerItem) { item in
             guard let item else { return }
             Task {
+                var loaded: UIImage?
                 if let data = try? await item.loadTransferable(type: Data.self),
                    let image = UIImage(data: data) {
-                    await MainActor.run { model.load(image, name: "相册图片") }
+                    // 解码与降采样都放后台，主线程只做一次排版编码。
+                    loaded = await Task.detached(priority: .userInitiated) {
+                        WriterModel.downscaled(image, maxSide: 1400)
+                    }.value
+                }
+                await MainActor.run {
+                    if let loaded { model.load(loaded, name: "相册图片") }
+                    pickerItem = nil
                 }
             }
-            pickerItem = nil
         }
         .fileImporter(isPresented: $importing,
                       allowedContentTypes: [.image, UTType(filenameExtension: "epd") ?? .data],
