@@ -308,20 +308,19 @@ enum Renderer {
             [.year, .month, .day, .hour, .minute, .weekday], from: time)
         let hh = comps.hour ?? 0
         let mm = comps.minute ?? 0
-        let year = comps.year ?? 2026
         let month = comps.month ?? 1
         let day = comps.day ?? 1
         let weekday = comps.weekday ?? 1          // 1 = 周日
         let names = ["日", "一", "二", "三", "四", "五", "六"]
         let timeText = String(format: "%02d:%02d", hh, mm)
-        let caption = String(format: "%04d-%02d-%02d 星期", year, month, day)
+        let caption = String(format: "%02d-%02d 星期", month, day)
             + names[max(0, min(6, weekday - 1))]
         return canvas(size: work) { ctx in
             let cg = ctx.cgContext
             cg.setFillColor(UIColor.white.cgColor)
             cg.fill(CGRect(origin: .zero, size: work))
             let maxW = work.width - 10
-            var point = work.height * 0.58
+            var point = work.height * 0.46
             var font = UIFont.monospacedDigitSystemFont(ofSize: point, weight: .bold)
             var tsize = (timeText as NSString).size(withAttributes: [.font: font])
             if tsize.width > maxW {
@@ -778,19 +777,22 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
     private var rotating = false
     private var busyChain = 0
     private var prefaceDone = false
+    private let prefaceOnly: Bool
 
-    init(state: PushState, preface: CalProto.Command? = nil, _ emit: @escaping (String) -> Void) {
+    init(state: PushState, preface: CalProto.Command? = nil,
+         prefaceOnly: Bool = false, _ emit: @escaping (String) -> Void) {
         self.state = state
         self.preface = preface
+        self.prefaceOnly = prefaceOnly
         self.emit = emit
     }
 
     func start() {
-        position = state.position
+        position = prefaceOnly ? 0 : state.position
         image = state.image
         imageId = state.id
         imageCrc = state.crc
-        guard !image.isEmpty else {
+        guard !image.isEmpty || prefaceOnly else {
             emit("还没有图：先选一张")
             return
         }
@@ -906,6 +908,14 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                     switch result {
                     case .success:
                         self.prefaceDone = true
+                        if self.prefaceOnly {
+                            self.lines.append("已下发时钟模式（mode=2），价签正在整屏刷新")
+                            self.finished = true
+                            self.show()
+                            session.alertMessage = "时钟已下发"
+                            session.invalidate()
+                            return
+                        }
                         self.lines.append("已关闭日历自动刷新（mode=0）")
                         self.show()
                         self.startTransfer(mifare, session: session)
@@ -1363,17 +1373,15 @@ final class WriterModel: ObservableObject {
         pusher?.start()
     }
 
-    /// 时钟页：先发 CAL_SET(mode=0) 关掉日历自动重绘，再推整图，
-    /// 屏上这张时钟就会常驻，跨零点也不会被日历盖掉。
+    /// 时钟页：只发一帧 CAL_SET(mode=2)，固件自己整屏画 HH:MM + 日期。
+    /// 固件在收到这帧时刷一次，之后常驻，跨零点不会重绘。
     func syncClock() {
-        guard !push.image.isEmpty else { return }
         let now = clockTime
         let epoch = UInt32(clamping: Int(now.timeIntervalSince1970))
         let rawTz = Double(TimeZone.current.secondsFromGMT(for: now)) / 3600.0
         let tz = max(-12, min(14, Int(rawTz.rounded())))
-        let preface = CalProto.setTime(epoch: epoch, tz: tz, mode: 0)
-        if push.position >= push.image.count { push.setPosition(0) }
-        pusher = PushReader(state: push, preface: preface) { [weak self] text in
+        let cmd = CalProto.setTime(epoch: epoch, tz: tz, mode: 2)
+        pusher = PushReader(state: push, preface: cmd, prefaceOnly: true) { [weak self] text in
             guard let self else { return }
             DispatchQueue.main.async { self.log = text }
         }
@@ -1665,7 +1673,7 @@ struct ContentView: View {
             }
             DatePicker("时间", selection: $model.clockTime, displayedComponents: .hourAndMinute)
                 .datePickerStyle(.compact)
-            Text("价签只能全刷（约 18.5 秒），时间不会自己走：点一次同步显示那一刻的时间，之后屏上保持，跨零点也不会被日历覆盖。")
+            Text("价签只能全刷（约 18.5 秒），时间不会自己走：点一次同步，由固件整屏画出那一刻的 HH:MM 和日期，之后屏上保持，跨零点也不会被日历覆盖。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1677,7 +1685,7 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(model.preview == nil || model.busy)
+            .disabled(model.busy)
 
             Text(model.status)
                 .font(.footnote)
