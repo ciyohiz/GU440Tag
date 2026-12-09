@@ -2573,7 +2573,10 @@ struct CalStatus {
             text += String(format: " · 倒计时 %04d-%02d-%02d", target[0], target[1], target[2])
         }
         if flags & 1 != 0 { text += " · 待刷新" }
-        if flags & 2 != 0 { text += " · 上次面板刷新失败" }
+        if flags & 2 != 0 {
+            let e = (flags >> 3) & 0x0F
+            text += e != 0 ? " · 上次面板刷新失败(E\(e))" : " · 上次面板刷新失败"
+        }
         return text
     }
 }
