@@ -901,7 +901,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             }
             self.show()
             if !self.prefaceDone, let pre = self.preface, self.position == 0 {
-                let f = Proto.frame(pre, id: self.imageId)
+                let f = CalProto.frame(pre, id: self.imageId)
                 self.exchange(mifare, f, timeout: 6) { result in
                     switch result {
                     case .success:
