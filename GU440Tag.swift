@@ -2203,7 +2203,7 @@ enum CalData {
     }
 
     static func weekdayLabel(_ day: Int) -> String {
-        "周" + weekdayNames[mod7(day + 4)]
+        "星期" + weekdayNames[mod7(day + 4)]
     }
 
     // 节假日：低 12 位 (月 << 8) | 日，0x1000 = 调休上班。
@@ -2259,7 +2259,7 @@ enum CalData {
 
     // MARK: 预览
 
-    /// 212 × 104 横屏预览，坐标与固件版面常量一致。
+    /// 212 × 104 横屏预览，坐标与固件版面常量一致（v1.2.11 版式）。
     static func previewImage(day: Int, weekStart: Int, holidays: [Int]?,
                              countdown: (name: String, targetDay: Int)?) -> UIImage {
         let size = CGSize(width: 212, height: 104)
@@ -2268,19 +2268,26 @@ enum CalData {
             UIColor.white.setFill()
             cg.fill(CGRect(origin: .zero, size: size))
 
+            func songti(_ point: CGFloat) -> UIFont {
+                UIFont(name: "STSongti-SC-Bold", size: point)
+                    ?? UIFont(name: "Songti SC", size: point)
+                    ?? UIFont.systemFont(ofSize: point, weight: .bold)
+            }
+
             func put(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat,
-                     _ point: CGFloat, _ weight: UIFont.Weight = .regular,
-                     _ color: UIColor = .black, _ align: NSTextAlignment = .center) {
+                     _ point: CGFloat, _ color: UIColor = .black,
+                     _ align: NSTextAlignment = .center, lift: CGFloat = 0.18) {
                 let style = NSMutableParagraphStyle()
                 style.alignment = align
                 style.lineBreakMode = .byClipping
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: point, weight: weight),
+                    .font: songti(point),
                     .foregroundColor: color,
                     .paragraphStyle: style,
                 ]
-                (text as NSString).draw(in: CGRect(x: x, y: y, width: width, height: point * 1.5),
-                                        withAttributes: attrs)
+                (text as NSString).draw(
+                    in: CGRect(x: x, y: y - point * lift, width: width, height: point * 1.4),
+                    withAttributes: attrs)
             }
 
             let ymd = civilFromDays(day)
@@ -2291,27 +2298,27 @@ enum CalData {
             let lunarInfo = lunar(day)
             let offset = mod7(mod7(day - (today - 1) + 4) - weekStart)
 
-            // 左块：大日期 / 周X / 农历月 / 农历日
-            if today >= 10 {
-                put(String(today / 10), 15.5, 2, 16, 19, .bold)
-                put(String(today % 10), 33.5, 2, 16, 19, .bold)
-            } else {
-                put(String(today), 24.5, 2, 16, 19, .bold)
+            // 左块：星期X / 农历月 / 农历日 / 年月 / 倒计时
+            put(weekdayLabel(day), 0, 4, 65, 12)
+            put(lunarMonthLabel(lunarInfo.month, leap: lunarInfo.leap), 0, 24, 65, 12)
+            put(lunarDayLabel(lunarInfo.day), 0, 44, 65, 12)
+            put("\(year)年\(month)月", 0, 64, 65, 12)
+
+            if let countdown {
+                put(countdown.name, 4, 84, 33, 15, .black, .left)
+                let diff = countdown.targetDay - day
+                let value = abs(diff)
+                put("\(value)天", 38, 87, 27, 11, .black, .center)
             }
-            put(weekdayLabel(day), 20, 35, 25, 12)
-            put(lunarMonthLabel(lunarInfo.month, leap: lunarInfo.leap), 4, 53, 57, 12)
-            put(lunarDayLabel(lunarInfo.day), 20, 71, 25, 12)
 
             cg.setFillColor(UIColor.black.cgColor)
-            cg.fill(CGRect(x: 66, y: 2, width: 1, height: 84))
+            cg.fill(CGRect(x: 66, y: 2, width: 1, height: 102))
 
-            // 右块：标题 / 周行 / 6×7 网格
-            put("\(year)年\(month)月", 70, 1, 142, 12)
-
+            // 右块：周行 / 6×7 网格
             for i in 0..<7 {
                 let wd = (i + weekStart) % 7
                 let color: UIColor = (wd == 0 || wd == 6) ? red : .black
-                put(weekdayNames[wd], 71 + CGFloat(i) * 20, 13, 20, 11, .regular, color)
+                put(weekdayNames[wd], 71 + CGFloat(i) * 20, 2, 20, 12, color)
             }
 
             for row in 0..<6 {
@@ -2319,24 +2326,17 @@ enum CalData {
                     let value = row * 7 + col - offset + 1
                     guard value >= 1, value <= dim else { continue }
                     let cx = 71 + CGFloat(col) * 20
-                    let cy = 26 + CGFloat(row) * 10
+                    let cy = 14 + CGFloat(row) * 15
+                    let weekday = (offset + col + weekStart) % 7
                     if value == today {
                         cg.setFillColor(UIColor.black.cgColor)
-                        cg.fill(CGRect(x: cx, y: cy, width: 20, height: 10))
+                        cg.fill(CGRect(x: cx, y: cy, width: 20, height: 15))
                     }
-                    let weekday = (offset + col + weekStart) % 7
                     let color: UIColor = value == today
                         ? .white
                         : ((weekday == 0 || weekday == 6) ? red : .black)
-                    put(String(value), cx + 1, cy - 1.6, 18, 8.5, .regular, color, .center)
+                    put(String(value), cx, cy, 20, 15, color)
                 }
-            }
-
-            // 底栏：名称 + 还有N天
-            if let countdown {
-                put(countdown.name, 4, 89, 140, 11, .bold, .black, .left)
-                let diff = countdown.targetDay - day
-                put(diff < 0 ? "已过\(-diff)天" : "还有\(diff)天", 146, 89, 66, 11)
             }
         }
     }
@@ -2346,18 +2346,23 @@ enum CalData {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let height = 16
+        let songtiBold: (CGFloat) -> UIFont = { p in
+            UIFont(name: "STSongti-SC-Bold", size: p)
+                ?? UIFont(name: "Songti SC", size: p)
+                ?? UIFont.systemFont(ofSize: p, weight: .bold)
+        }
         var point: CGFloat = 15
         var width = (trimmed as NSString).size(withAttributes: [
-            .font: UIFont.systemFont(ofSize: point, weight: .bold),
+            .font: songtiBold(point),
         ]).width
-        if width > 140 {
-            point = max(9, point * 140 / width)
+        if width > 34 {
+            point = max(7, point * 34 / width)
             width = (trimmed as NSString).size(withAttributes: [
-                .font: UIFont.systemFont(ofSize: point, weight: .bold),
+                .font: songtiBold(point),
             ]).width
         }
-        let w = max(1, min(140, Int(ceil(width)) + 1))
-        let font = UIFont.systemFont(ofSize: point, weight: .bold)
+        let w = max(1, min(34, Int(ceil(width)) + 1))
+        let font = songtiBold(point)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: UIColor.black,
