@@ -903,6 +903,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                 return
             }
             self.busyChain = 0
+            session.alertMessage = self.prefaceOnly ? "已读到标签，正在下发时钟…" : "已读到标签"
             if self.lines.isEmpty {
                 self.lines = ["UID \(mifare.identifier.map { String(format: "%02X", $0) }.joined(separator: " "))",
                               "id=\(self.imageId)  图 \(self.image.count) B  起点 \(self.position) B"]
@@ -910,7 +911,10 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             self.show()
             if !self.prefaceDone, let pre = self.preface, self.position == 0 {
                 let f = CalProto.frame(pre, id: self.imageId)
-                self.exchange(mifare, f, timeout: 6) { result in
+                /* 固件在 5 s 深睡，第一次贴卡要等它醒，给足 12 s。 */
+                let wait = self.firstFrame ? 12.0 : 6.0
+                self.firstFrame = false
+                self.exchange(mifare, f, timeout: wait) { result in
                     switch result {
                     case .success:
                         self.prefaceDone = true
@@ -928,7 +932,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                         self.show()
                         self.startTransfer(mifare, session: session)
                     case .failure(let error):
-                        self.fail(session, "关闭日历失败：\(error.message)")
+                        self.fail(session, "\(self.prefaceOnly ? "下发时钟" : "关闭日历")失败：\(error.message)")
                     }
                 }
                 return
