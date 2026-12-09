@@ -911,6 +911,19 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             self.show()
             if !self.prefaceDone, let pre = self.preface, self.position == 0 {
                 let f = CalProto.frame(pre, id: self.imageId)
+                /* 命令帧不需要等回执：固件收到就会刷屏，回执在刷屏期间常丢。
+                   3 秒后无条件收尾，避免会话 60 秒超时后无限重开、弹窗反复出现。 */
+                let g0 = self.generation
+                Self.after(3.0) { [weak self] in
+                    guard let self, g0 == self.generation, !self.finished else { return }
+                    self.finished = true
+                    self.lines.append("命令已发出，不再等回执；约 20 秒后看屏")
+                    self.show()
+                    session.alertMessage = "命令已发出"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        session.invalidate()
+                    }
+                }
                 /* 固件在 5 s 深睡，第一次贴卡要等它醒，给足 12 s。 */
                 let wait = self.firstFrame ? 12.0 : 6.0
                 self.firstFrame = false
