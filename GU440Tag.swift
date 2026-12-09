@@ -790,7 +790,8 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
     func start() {
         position = prefaceOnly ? 0 : state.position
         image = state.image
-        imageId = state.id
+        /* 固件 dispatch 对 id==0 的帧一律 BAD_ARGUMENT，纯命令模式也得给个非零 id。 */
+        imageId = (prefaceOnly && state.id == 0) ? 1 : state.id
         imageCrc = state.crc
         guard !image.isEmpty || prefaceOnly else {
             emit("还没有图：先选一张")
@@ -801,7 +802,10 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             return
         }
         state.setBusy(true)
-        beginSession(position > 0 ? "自动续传 \(position)/\(Proto.imageBytes) B" : "贴住价签别动，整图约 40 秒")
+        let msg = prefaceOnly ? "贴住价签，下发时钟（约 2 秒）"
+            : (position > 0 ? "自动续传 \(position)/\(Proto.imageBytes) B"
+                            : "贴住价签别动，整图约 40 秒")
+        beginSession(msg)
     }
 
     private func beginSession(_ message: String) {
@@ -828,7 +832,9 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
         restartScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             guard !self.finished else { return }
-            self.beginSession("自动续传 \(self.position)/\(Proto.imageBytes) B")
+            self.beginSession(self.prefaceOnly
+                              ? "贴住价签，下发时钟（约 2 秒）"
+                              : "自动续传 \(self.position)/\(Proto.imageBytes) B")
         }
     }
 
@@ -912,8 +918,10 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                             self.lines.append("已下发时钟模式（mode=2），价签正在整屏刷新")
                             self.finished = true
                             self.show()
-                            session.alertMessage = "时钟已下发"
-                            session.invalidate()
+                            session.alertMessage = "时钟已下发，约 18 秒后刷新完成"
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                                session.invalidate()
+                            }
                             return
                         }
                         self.lines.append("已关闭日历自动刷新（mode=0）")
@@ -1502,15 +1510,25 @@ struct ContentView: View {
                 Circle()
                     .fill(model.busy ? Color.accentColor : Color.gray.opacity(0.3))
                     .frame(width: 7, height: 7)
-                Text(model.busy ? "正在推送，贴住价签" : (model.position > 0 ? "已暂停" : "推送进度"))
+                Text(model.busy
+                     ? (model.mode == .clock ? "正在下发时钟命令，贴住价签" : "正在推送，贴住价签")
+                     : (model.position > 0 ? "已暂停" : "推送进度"))
                     .font(.caption.weight(.semibold))
                 Spacer(minLength: 4)
-                Text("\(model.position) / \(Proto.imageBytes) B · \(model.progressPercent)%")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                if model.mode == .clock {
+                    Text("命令模式 · 不推图")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(model.position) / \(Proto.imageBytes) B · \(model.progressPercent)%")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
             }
-            ProgressView(value: Double(model.position), total: Double(Proto.imageBytes))
-                .tint(.accentColor)
+            if model.mode != .clock {
+                ProgressView(value: Double(model.position), total: Double(Proto.imageBytes))
+                    .tint(.accentColor)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
