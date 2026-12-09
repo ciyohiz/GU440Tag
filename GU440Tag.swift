@@ -131,6 +131,7 @@ enum Proto {
 enum EditorMode: Int, Hashable {
     case image
     case text
+    case clock
     case calendar
 }
 
@@ -298,6 +299,53 @@ enum Renderer {
         format.scale = scale
         format.opaque = opaque
         return UIGraphicsImageRenderer(size: size, format: format).image(actions: draw)
+    }
+
+    /// 时钟：整屏大号 HH:MM，下面一行日期 + 星期。
+    static func clockCanvas(_ time: Date, landscape: Bool) -> UIImage? {
+        let work = CGSize(width: landscape ? 212 : 104, height: landscape ? 104 : 212)
+        let comps = Calendar.current.dateComponents(
+            [.year, .month, .day, .hour, .minute, .weekday], from: time)
+        let hh = comps.hour ?? 0
+        let mm = comps.minute ?? 0
+        let year = comps.year ?? 2026
+        let month = comps.month ?? 1
+        let day = comps.day ?? 1
+        let weekday = comps.weekday ?? 1          // 1 = 周日
+        let names = ["日", "一", "二", "三", "四", "五", "六"]
+        let timeText = String(format: "%02d:%02d", hh, mm)
+        let caption = String(format: "%04d-%02d-%02d 星期", year, month, day)
+            + names[max(0, min(6, weekday - 1))]
+        return canvas(size: work) { ctx in
+            let cg = ctx.cgContext
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.fill(CGRect(origin: .zero, size: work))
+            let maxW = work.width - 10
+            var point = work.height * 0.58
+            var font = UIFont.monospacedDigitSystemFont(ofSize: point, weight: .bold)
+            var tsize = (timeText as NSString).size(withAttributes: [.font: font])
+            if tsize.width > maxW {
+                point = max(point * maxW / tsize.width, 8)
+                font = UIFont.monospacedDigitSystemFont(ofSize: point, weight: .bold)
+                tsize = (timeText as NSString).size(withAttributes: [.font: font])
+            }
+            let captionFont = UIFont.systemFont(ofSize: max(9, min(work.width * 0.055, 14)),
+                                                weight: .semibold)
+            let capH = captionFont.lineHeight
+            let gap: CGFloat = 3
+            let blockH = tsize.height + gap + capH
+            let top = max(2, (work.height - blockH) / 2)
+            (timeText as NSString).draw(
+                in: CGRect(x: (work.width - tsize.width) / 2, y: top,
+                           width: tsize.width, height: tsize.height),
+                withAttributes: [.font: font, .foregroundColor: UIColor.black])
+            let csize = (caption as NSString).size(withAttributes: [.font: captionFont])
+            (caption as NSString).draw(
+                in: CGRect(x: (work.width - csize.width) / 2,
+                           y: top + tsize.height + gap,
+                           width: csize.width, height: capH),
+                withAttributes: [.font: captionFont, .foregroundColor: UIColor.black])
+        }
     }
 
     /// 自检：画一张左上黑、右下红的画布，编码后检查载荷行序是否一致。
@@ -706,6 +754,7 @@ struct PushError: Error, CustomStringConvertible {
 final class PushReader: NSObject, NFCTagReaderSessionDelegate {
     private let state: PushState
     private let emit: (String) -> Void
+    private let preface: CalProto.Command?
     private var session: NFCTagReaderSession?
     private var finished = false
     private var started = Date()
@@ -728,9 +777,11 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
     private var progressAtStart = 0
     private var rotating = false
     private var busyChain = 0
+    private var prefaceDone = false
 
-    init(state: PushState, _ emit: @escaping (String) -> Void) {
+    init(state: PushState, preface: CalProto.Command? = nil, _ emit: @escaping (String) -> Void) {
         self.state = state
+        self.preface = preface
         self.emit = emit
     }
 
@@ -849,6 +900,21 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                               "id=\(self.imageId)  图 \(self.image.count) B  起点 \(self.position) B"]
             }
             self.show()
+            if !self.prefaceDone, let pre = self.preface, self.position == 0 {
+                let f = Proto.frame(pre, id: self.imageId)
+                self.exchange(mifare, f, timeout: 6) { result in
+                    switch result {
+                    case .success:
+                        self.prefaceDone = true
+                        self.lines.append("已关闭日历自动刷新（mode=0）")
+                        self.show()
+                        self.startTransfer(mifare, session: session)
+                    case .failure(let error):
+                        self.fail(session, "关闭日历失败：\(error.message)")
+                    }
+                }
+                return
+            }
             self.startTransfer(mifare, session: session)
         }
     }
@@ -1117,6 +1183,7 @@ final class WriterModel: ObservableObject {
     @Published var redLevel: CGFloat = 0.5 { didSet { rebuild() } }
 
     @Published var textSpec = TextSpec() { didSet { rebuild() } }
+    @Published var clockTime: Date = Date() { didSet { rebuild() } }
     @Published private(set) var sourceImage: UIImage?
 
     let push = PushState()
@@ -1238,6 +1305,11 @@ final class WriterModel: ObservableObject {
     private func rebuild() {
         if updating { pending = true; return }
         if mode == .calendar { return }
+        if mode == .clock {
+            let design = Renderer.clockCanvas(clockTime, landscape: landscape)
+            finish(design, name: "时钟")
+            return
+        }
         if mode == .text {
             let spec = textSpec
             let design = Renderer.textCanvas(spec, landscape: landscape)
@@ -1291,6 +1363,23 @@ final class WriterModel: ObservableObject {
         pusher?.start()
     }
 
+    /// 时钟页：先发 CAL_SET(mode=0) 关掉日历自动重绘，再推整图，
+    /// 屏上这张时钟就会常驻，跨零点也不会被日历盖掉。
+    func syncClock() {
+        guard !push.image.isEmpty else { return }
+        let now = clockTime
+        let epoch = UInt32(clamping: Int(now.timeIntervalSince1970))
+        let rawTz = Double(TimeZone.current.secondsFromGMT(for: now)) / 3600.0
+        let tz = max(-12, min(14, Int(rawTz.rounded())))
+        let preface = CalProto.setTime(epoch: epoch, tz: tz, mode: 0)
+        if push.position >= push.image.count { push.setPosition(0) }
+        pusher = PushReader(state: push, preface: preface) { [weak self] text in
+            guard let self else { return }
+            DispatchQueue.main.async { self.log = text }
+        }
+        pusher?.start()
+    }
+
     func run(_ probe: Probe) {
         prober = FrameReader(probe: probe) { [weak self] text in
             guard let self else { return }
@@ -1323,6 +1412,8 @@ struct ContentView: View {
                     modePicker
                     if model.mode == .calendar {
                         calendarCard
+                    } else if model.mode == .clock {
+                        clockCard
                     } else if model.mode == .text {
                         textCard
                     } else if model.sourceImage != nil {
@@ -1331,8 +1422,10 @@ struct ContentView: View {
                         pickCard
                     }
                     if model.mode != .calendar {
-                        optionsCard
-                        pushCard
+                        if model.mode != .clock {
+                            optionsCard
+                            pushCard
+                        }
                         logCard
                         probeCard
                     }
@@ -1422,6 +1515,7 @@ struct ContentView: View {
         Picker("模式", selection: $model.mode) {
             Text("图片").tag(EditorMode.image)
             Text("文字").tag(EditorMode.text)
+            Text("时钟").tag(EditorMode.clock)
             Text("日历").tag(EditorMode.calendar)
         }
         .pickerStyle(.segmented)
@@ -1529,6 +1623,74 @@ struct ContentView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: 时钟
+
+    @State private var clockLandscapeInit = false
+
+    private var clockCard: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("屏上效果 · \(model.landscape ? "212 × 104 横屏" : "104 × 212 竖屏")")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Toggle("横屏", isOn: $model.landscape)
+                    .font(.caption)
+                    .fixedSize()
+            }
+            if let preview = model.preview {
+                Image(uiImage: preview)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(preview.size.width / max(preview.size.height, 1), contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: 230)
+                    .background(Color(white: 0.97))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            HStack(spacing: 8) {
+                Button {
+                    model.clockTime = Date()
+                } label: {
+                    Label("用现在时间", systemImage: "clock.arrow.circlepath")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Spacer()
+                Text("只显示时分，日期自动带出")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            DatePicker("时间", selection: $model.clockTime, displayedComponents: .hourAndMinute)
+                .datePickerStyle(.compact)
+            Text("价签只能全刷（约 18.5 秒），时间不会自己走：点一次同步显示那一刻的时间，之后屏上保持，跨零点也不会被日历覆盖。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                model.syncClock()
+            } label: {
+                Label("同步到价签", systemImage: "dot.radiowaves.left.and.right")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(model.preview == nil || model.busy)
+
+            Text(model.status)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+        }
+        .onAppear {
+            // 这块屏默认横装，第一次进时钟页给横屏预览。
+            if !clockLandscapeInit {
+                clockLandscapeInit = true
+                model.landscape = true
+            }
         }
     }
 
