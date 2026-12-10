@@ -1755,9 +1755,10 @@ struct ContentView: View {
         VStack(spacing: 12) {
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(white: 0.97))
+                    .fill(Color(uiColor: .secondarySystemBackground))
                 TextEditor(text: $model.textSpec.text)
                     .font(.system(size: 15))
+                    .foregroundStyle(.primary)
                     .scrollContentBackground(.hidden)
                     .padding(8)
                     .frame(height: 100)
@@ -2063,13 +2064,6 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .disabled(cal.preview == nil)
-
-            Picker("周起始", selection: $cal.weekStart) {
-                Text("周一起").tag(1)
-                Text("周日起").tag(0)
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: cal.weekStart) { _ in cal.rebuild() }
 
             VStack(spacing: 10) {
                 Toggle("底栏文字", isOn: $cal.textEnabled)
@@ -2435,10 +2429,6 @@ enum CalData {
         return "三十"
     }
 
-    static func weekdayLabel(_ day: Int) -> String {
-        "星期" + weekdayNames[mod7(day + 4)]
-    }
-
     // 节假日：低 12 位 (月 << 8) | 日，0x1000 = 调休上班。
     private static func restSpan(_ month: Int, _ from: Int, _ to: Int) -> [Int] {
         (from...to).map { (month << 8) | $0 }
@@ -2493,7 +2483,7 @@ enum CalData {
     // MARK: 预览
 
     /// 212 × 104 横屏预览，坐标与固件版面常量一致（v1.2.11 版式）。
-    static func previewImage(day: Int, weekStart: Int,
+    static func previewImage(day: Int,
                              text: (w: Int, h: Int, data: [UInt8])? = nil) -> UIImage {
         let size = CGSize(width: 212, height: 104)
         return UIGraphicsImageRenderer(size: size).image { renderer in
@@ -2528,11 +2518,11 @@ enum CalData {
             let month = ymd[1]
             let today = ymd[2]
             let dim = monthDays(year, month)
-            let offset = mod7(mod7(day - (today - 1) + 4) - weekStart)
+            let offset = mod7(day - (today - 1) + 4)
 
-            // 左块：YYYY-MM（y 34）/ 星期X（y 58）/ 自定义文字（y 76）
-            put(String(format: "%04d-%02d", year, month), 0, 34, 65, 16)
-            put(weekdayLabel(day), 0, 58, 65, 12)
+            // 左块：年 4 位黑（y2，16x26）/ 月 2 位红（y46，28x40）/ 自定义文字（y76）
+            put(String(format: "%04d", year), 0, 2, 65, 16, .black, .left)
+            put(String(format: "%02d", month), 0, 46, 65, 36, red, .center)
 
             if let text {
                 let tx = (65 - CGFloat(text.w)) / 2
@@ -2549,11 +2539,10 @@ enum CalData {
             cg.setFillColor(UIColor.black.cgColor)
             cg.fill(CGRect(x: 66, y: 2, width: 1, height: 102))
 
-            // 右块：周行 / 6×7 网格
+            // 右块：周行（周日首）/ 6×7 网格
             for i in 0..<7 {
-                let wd = (i + weekStart) % 7
-                let color: UIColor = (wd == 0 || wd == 6) ? red : .black
-                put(weekdayNames[wd], 71 + CGFloat(i) * 20, 2, 20, 12, color)
+                let color: UIColor = (i == 0 || i == 6) ? red : .black
+                put(weekdayNames[i], 71 + CGFloat(i) * 20, 2, 20, 12, color)
             }
 
             for row in 0..<6 {
@@ -2562,7 +2551,7 @@ enum CalData {
                     guard value >= 1, value <= dim else { continue }
                     let cx = 71 + CGFloat(col) * 20
                     let cy = 14 + CGFloat(row) * 15
-                    let weekday = (col + weekStart) % 7
+                    let weekday = col
                     if value == today {
                         cg.setFillColor(UIColor.black.cgColor)
                         cg.fill(CGRect(x: cx, y: cy, width: 20, height: 15))
@@ -2662,10 +2651,6 @@ enum CalProto {
         ])
     }
 
-    static func setWeekStart(_ value: Int) -> Command {
-        short(opSet, [0x21, UInt8(value & 1)])
-    }
-
     /// 0x22 文字位图流：epoch(4, 固定 0) + w + h + 列优先 2B/列。
     static func textStream(_ text: (w: Int, h: Int, data: [UInt8])) -> [Command] {
         var stream: [UInt8] = [0, 0, 0, 0,
@@ -2743,7 +2728,6 @@ enum CalProto {
 struct CalStatus {
     var mode = 0
     var tz = 0
-    var weekStart = 1
     var timeValid = false
     var day = 0
     var sod = 0
@@ -2765,7 +2749,6 @@ struct CalStatus {
         }
         mode = byte(10)
         tz = Int(Int8(truncatingIfNeeded: byte(11)))
-        weekStart = byte(12)
         timeValid = byte(13) != 0
         day = be(14)
         sod = be(16)
@@ -2786,7 +2769,6 @@ struct CalStatus {
         text += String(format: "设备时间 %04d-%02d-%02d %02d:%02d:%02d",
                        ymd[0], ymd[1], ymd[2], sod / 3600, sod / 60 % 60, sod % 60)
         text += " · 时区 \(tz >= 0 ? "+" : "")\(tz)"
-        text += weekStart == 1 ? " · 周一起" : " · 周日起"
         text += mode == 1 ? " · 日历模式" : " · 图片模式"
         if flags & 1 != 0 { text += " · 待刷新" }
         if flags & 2 != 0 {
@@ -3041,7 +3023,6 @@ final class CalendarReader: NSObject, NFCTagReaderSessionDelegate {
 // MARK: - 日历视图模型
 
 final class CalendarModel: ObservableObject {
-    @Published var weekStart = 1
     @Published var textEnabled = true
     @Published var textValue = "元旦快乐"
     @Published var preview: UIImage?
@@ -3067,7 +3048,7 @@ final class CalendarModel: ObservableObject {
                 text = CalData.textBitmap(value)
             }
         }
-        preview = CalData.previewImage(day: day, weekStart: weekStart, text: text)
+        preview = CalData.previewImage(day: day, text: text)
     }
 
     func sync() {
@@ -3078,7 +3059,6 @@ final class CalendarModel: ObservableObject {
         let tz = max(-12, min(14, Int(rawTz.rounded())))
         var commands: [CalProto.Command] = [
             CalProto.setTime(epoch: epoch, tz: tz, mode: 1),
-            CalProto.setWeekStart(weekStart),
         ]
         let value = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if textEnabled, !value.isEmpty, let bitmap = CalData.textBitmap(value) {
