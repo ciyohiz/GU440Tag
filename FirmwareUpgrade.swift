@@ -121,28 +121,33 @@ enum FirmwareFile {
     }
 
     private static func parseHex(_ data: Data) throws -> [UInt8] {
-        guard let text = String(data: data, encoding: .ascii) else {
-            throw FirmwareError(message: "HEX 不是 ASCII 文本。")
-        }
+        // 容忍 BOM、CR/LF/CRLF、行内空格和注释行：只认以冒号开头的数据行。
+        var text = String(decoding: data, as: UTF8.self)
+        if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
         var image = [UInt8](repeating: 0xFF, count: appBytes)
         var base = 0
         var top = appStart
+        var sawRecord = false
         var sawData = false
-        for (number, rawLine) in text.split(separator: "\n").enumerated() {
+        var index = 0
+        var firstLine = ""
+        for rawLine in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
             let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty { continue }
-            guard line.hasPrefix(":") else {
-                throw FirmwareError(message: "第 \(number + 1) 行缺少冒号。")
-            }
-            guard let record = hexBytes(String(line.dropFirst())), record.count >= 5 else {
-                throw FirmwareError(message: "第 \(number + 1) 行不是合法的 HEX 记录。")
+            index += 1
+            if firstLine.isEmpty { firstLine = String(line.prefix(28)) }
+            guard line.hasPrefix(":") else { continue }
+            sawRecord = true
+            let body = String(line.dropFirst()).filter { !$0.isWhitespace }
+            guard let record = hexBytes(body), record.count >= 5 else {
+                throw FirmwareError(message: "第 \(index) 行不是合法 HEX：\(String(line.prefix(28)))")
             }
             guard record.reduce(UInt8(0), { $0 &+ $1 }) == 0 else {
-                throw FirmwareError(message: "第 \(number + 1) 行校验失败。")
+                throw FirmwareError(message: "第 \(index) 行校验失败：\(String(line.prefix(28)))")
             }
             let count = Int(record[0])
             guard record.count >= count + 5 else {
-                throw FirmwareError(message: "第 \(number + 1) 行长度字段不匹配。")
+                throw FirmwareError(message: "第 \(index) 行长度字段不匹配。")
             }
             let address = (Int(record[1]) << 8) | Int(record[2])
             let type = record[3]
@@ -165,6 +170,9 @@ enum FirmwareFile {
                 base = ((Int(record[4]) << 8) | Int(record[5])) << 16
             }
         }
+        guard sawRecord else {
+            throw FirmwareError(message: "文件里没有 : 开头的 HEX 记录（首行：\(firstLine)）")
+        }
         guard sawData else { throw FirmwareError(message: "HEX 里没有数据记录。") }
         if top <= 0x6000 { image = Array(image[0..<legacyBytes]) }
         try validate(image)
@@ -184,6 +192,14 @@ enum FirmwareFile {
             index += 2
         }
         return out
+    }
+
+    static func summary(_ image: [UInt8]) -> String {
+        var top = appStart
+        for (index, byte) in image.enumerated() where byte != 0xFF {
+            top = appStart + index + 1
+        }
+        return "\(image.count) B · 占用到 0x\(String(top, radix: 16, uppercase: true))"
     }
 
     static func validate(_ image: [UInt8]) throws {
@@ -848,10 +864,11 @@ struct FirmwareUpgradeView: View {
                 model.status = "密钥已就绪。"
             } else {
                 do {
-                    model.firmware = try FirmwareFile.load(data, name: url.lastPathComponent)
+                    let image = try FirmwareFile.load(data, name: url.lastPathComponent)
+                    model.firmware = image
                     model.firmwareName = url.lastPathComponent
-                    model.length = model.firmware?.count ?? FirmwareFile.appBytes
-                    model.status = "固件已就绪，可以查询版本或开始升级。"
+                    model.length = image.count
+                    model.status = "固件已就绪：" + FirmwareFile.summary(image)
                 } catch {
                     model.status = error.localizedDescription
                 }
