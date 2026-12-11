@@ -753,7 +753,10 @@ final class FirmwareReader: NSObject, NFCTagReaderSessionDelegate {
 
 struct FirmwareUpgradeView: View {
     @StateObject private var model = FirmwareModel()
-    @State private var pickTarget: PickTarget?
+    // 用独立的 bool 控制选择器：直接在 isPresented 的 setter 里清空目标，
+    // 会在 onCompletion 之前把 pickTarget 抹成 nil，导致选密钥也走固件分支。
+    @State private var importing = false
+    @State private var target: PickTarget = .firmware
 
     private enum PickTarget { case firmware, key }
 
@@ -768,14 +771,16 @@ struct FirmwareUpgradeView: View {
                         .font(.footnote)
                     HStack(spacing: 10) {
                         Button {
-                            pickTarget = .firmware
+                            target = .firmware
+                            importing = true
                         } label: {
                             Label("选固件", systemImage: "doc.badge.plus")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
                         Button {
-                            pickTarget = .key
+                            target = .key
+                            importing = true
                         } label: {
                             Label("选密钥", systemImage: "key")
                                 .frame(maxWidth: .infinity)
@@ -846,12 +851,9 @@ struct FirmwareUpgradeView: View {
         }
         .navigationTitle("固件升级")
         .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(isPresented: Binding(get: { pickTarget != nil },
-                                           set: { if !$0 { pickTarget = nil } }),
+        .fileImporter(isPresented: $importing,
                       allowedContentTypes: [.data],
                       allowsMultipleSelection: false) { result in
-            let target = pickTarget
-            pickTarget = nil
             guard case let .success(urls) = result, let url = urls.first else { return }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }

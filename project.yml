@@ -23,8 +23,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: GU440 价签
-        CFBundleShortVersionString: "1.2.16"
-        CFBundleVersion: "34"
+        CFBundleShortVersionString: "1.2.17"
+        CFBundleVersion: "35"
         NFCReaderUsageDescription: 贴住价签，把图片、文字、日历或时钟写入它的 NFC 标签。
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
@@ -34,8 +34,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gu440.tag
         PRODUCT_NAME: GU440Tag
-        MARKETING_VERSION: "1.2.16"
-        CURRENT_PROJECT_VERSION: "34"
+        MARKETING_VERSION: "1.2.17"
+        CURRENT_PROJECT_VERSION: "35"
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
