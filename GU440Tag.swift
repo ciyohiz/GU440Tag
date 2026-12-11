@@ -764,6 +764,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
     private var imageId: UInt16 = 0
     private var imageCrc: UInt32 = 0
     private var beginDone = false
+    private var beginBusyRetries = 0
     private var restartUsed = false
     private var busyRetries = 0
     private var firstFrame = true
@@ -790,6 +791,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
     func start() {
         position = prefaceOnly ? 0 : state.position
         image = state.image
+        beginBusyRetries = 0
         /* 固件 dispatch 对 id==0 的帧一律 BAD_ARGUMENT，纯命令模式也得给个非零 id。 */
         imageId = (prefaceOnly && state.id == 0) ? 1 : state.id
         imageCrc = state.crc
@@ -998,6 +1000,13 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                 self.show()
                 self.sendNextData(mifare, session: session)
             case .failure(let error):
+                if error.code == 6 && self.beginBusyRetries < 20 {
+                    self.beginBusyRetries += 1
+                    self.lines.append("价签还在刷上一张（status 6），1.5 s 后重试 BEGIN（第 \(self.beginBusyRetries)/20 次）")
+                    self.show()
+                    Self.after(1.5) { self.sendBegin(mifare, session: session) }
+                    return
+                }
                 self.fail(session, "BEGIN 失败：\(error.message)")
             }
         }
@@ -1056,9 +1065,14 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             Self.after(0.6) { self.sendNextData(mifare, session: session) }
             return
         }
-        if error.code == 2 && !beginDone {
-            lines.append("价签没有暂存图，先 BEGIN")
+        if error.code == 2 && !restartUsed {
+            /* 价签重启/被人重传过：暂存没了，本机进度作废，从头重来。 */
+            restartUsed = true
+            lines.append("价签没有暂存图（已传 \(position) B 作废），从头传")
             show()
+            position = 0
+            state.setPosition(0)
+            beginDone = false
             sendBegin(mifare, session: session)
             return
         }
@@ -1196,6 +1210,8 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             return
         }
         finished = true
+        /* 失败后再点一次：重新走 BEGIN，让固件按新 id 重建暂存。 */
+        beginDone = false
         state.setBusy(false)
         lines.append(message)
         show()
