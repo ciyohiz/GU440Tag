@@ -159,7 +159,7 @@ enum FirmwareFile {
                         image[absolute - appStart] = record[4 + i]
                         if absolute >= top { top = absolute + 1 }
                     } else if absolute >= 0x8000 {
-                        throw FirmwareError(message: "第 \(number + 1) 行地址超出 32 KiB Flash。")
+                        throw FirmwareError(message: "第 \(index) 行地址超出 32 KiB Flash。")
                     }
                 }
             } else if type == 0x01 {
