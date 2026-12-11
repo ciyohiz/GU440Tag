@@ -120,46 +120,57 @@ enum FirmwareFile {
         return false
     }
 
+    /// 扫描式解析：不依赖换行符。文件在传输中被去掉/改写换行也能读，
+    /// 每条记录自己带长度和 CRC，遇到坏记录就跳过继续找下一个冒号。
     private static func parseHex(_ data: Data) throws -> [UInt8] {
-        // 容忍 BOM、CR/LF/CRLF、行内空格和注释行：只认以冒号开头的数据行。
         var text = String(decoding: data, as: UTF8.self)
         if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+        let chars = Array(text)
         var image = [UInt8](repeating: 0xFF, count: appBytes)
         var base = 0
         var top = appStart
-        var sawRecord = false
         var sawData = false
-        var index = 0
-        var firstLine = ""
-        for rawLine in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-            let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
-            if line.isEmpty { continue }
-            index += 1
-            if firstLine.isEmpty { firstLine = String(line.prefix(28)) }
-            guard line.hasPrefix(":") else { continue }
-            sawRecord = true
-            let body = String(line.dropFirst()).filter { !$0.isWhitespace }
-            guard let record = hexBytes(body), record.count >= 5 else {
-                throw FirmwareError(message: "第 \(index) 行不是合法 HEX：\(String(line.prefix(28)))")
+        var records = 0
+        var badRecords = 0
+        var firstBad = ""
+        var i = 0
+        while i < chars.count {
+            guard chars[i] == ":" else { i += 1; continue }
+            guard i + 11 <= chars.count,
+                  let length = hexByte(chars[i + 1], chars[i + 2]) else {
+                i += 1
+                continue
             }
-            guard record.reduce(UInt8(0), { $0 &+ $1 }) == 0 else {
-                throw FirmwareError(message: "第 \(index) 行校验失败：\(String(line.prefix(28)))")
+            let total = 11 + 2 * Int(length)
+            guard i + total <= chars.count else { i += 1; continue }
+            var record: [UInt8] = []
+            var ok = true
+            var j = i + 1
+            while j + 1 < i + total {
+                guard let byte = hexByte(chars[j], chars[j + 1]) else { ok = false; break }
+                record.append(byte)
+                j += 2
             }
-            let count = Int(record[0])
-            guard record.count >= count + 5 else {
-                throw FirmwareError(message: "第 \(index) 行长度字段不匹配。")
+            guard ok, record.count == Int(length) + 5,
+                  record.reduce(UInt8(0), { $0 &+ $1 }) == 0 else {
+                badRecords += 1
+                if firstBad.isEmpty { firstBad = String(chars[i..<min(i + 30, chars.count)]) }
+                i += 1
+                continue
             }
+            records += 1
+            let count = Int(length)
             let address = (Int(record[1]) << 8) | Int(record[2])
             let type = record[3]
             if type == 0x00 {
                 sawData = true
-                for i in 0..<count {
-                    let absolute = base + address + i
+                for k in 0..<count {
+                    let absolute = base + address + k
                     if absolute >= appStart && absolute < appEnd {
-                        image[absolute - appStart] = record[4 + i]
+                        image[absolute - appStart] = record[4 + k]
                         if absolute >= top { top = absolute + 1 }
                     } else if absolute >= 0x8000 {
-                        throw FirmwareError(message: "第 \(index) 行地址超出 32 KiB Flash。")
+                        throw FirmwareError(message: "记录地址超出 32 KiB Flash：0x\(String(absolute, radix: 16))")
                     }
                 }
             } else if type == 0x01 {
@@ -169,29 +180,23 @@ enum FirmwareFile {
             } else if type == 0x04 && count == 2 {
                 base = ((Int(record[4]) << 8) | Int(record[5])) << 16
             }
+            i += total
         }
-        guard sawRecord else {
-            throw FirmwareError(message: "文件里没有 : 开头的 HEX 记录（首行：\(firstLine)）")
+        guard records > 0 else {
+            throw FirmwareError(message: "没找到合法 HEX 记录（开头：\(String(String(decoding: data.prefix(32), as: UTF8.self)))）")
         }
         guard sawData else { throw FirmwareError(message: "HEX 里没有数据记录。") }
+        if badRecords > 0 {
+            throw FirmwareError(message: "有 \(badRecords) 条记录校验失败，第一条：\(firstBad)")
+        }
         if top <= 0x6000 { image = Array(image[0..<legacyBytes]) }
         try validate(image)
         return image
     }
 
-    private static func hexBytes(_ text: String) -> [UInt8]? {
-        let chars = Array(text)
-        guard chars.count % 2 == 0 else { return nil }
-        var out = [UInt8](repeating: 0, count: chars.count / 2)
-        var index = 0
-        while index < chars.count {
-            guard let high = chars[index].hexDigitValue, let low = chars[index + 1].hexDigitValue else {
-                return nil
-            }
-            out[index / 2] = UInt8(high << 4 | low)
-            index += 2
-        }
-        return out
+    private static func hexByte(_ high: Character, _ low: Character) -> UInt8? {
+        guard let h = high.hexDigitValue, let l = low.hexDigitValue else { return nil }
+        return UInt8((h << 4) | l)
     }
 
     static func summary(_ image: [UInt8]) -> String {
