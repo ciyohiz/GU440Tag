@@ -1498,6 +1498,16 @@ struct ContentView: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("GU440 价签")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        FirmwareUpgradeView()
+                    } label: {
+                        Image(systemName: "arrow.up.doc")
+                    }
+                    .accessibilityLabel("固件升级")
+                }
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if model.mode == .calendar {
                     calendarHeader
