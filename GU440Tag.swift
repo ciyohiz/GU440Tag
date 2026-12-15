@@ -2473,7 +2473,8 @@ struct CalStatus {
         tz = Int(Int8(truncatingIfNeeded: byte(11)))
         timeValid = byte(13) != 0
         day = be(14)
-        sod = be(16)
+        // v1.2.85 起 sod 为 32 位：低 16 位在 reply[16..17]，bit16 在 reply[23]。
+        sod = (byte(23) << 16) | be(16)
         holYear = be(18)
         holCount = byte(20)
         cdDay = be(21)
