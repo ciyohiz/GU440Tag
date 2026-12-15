@@ -131,7 +131,6 @@ enum Proto {
 enum EditorMode: Int, Hashable {
     case image
     case text
-    case clock
     case calendar
 }
 
@@ -299,52 +298,6 @@ enum Renderer {
         format.scale = scale
         format.opaque = opaque
         return UIGraphicsImageRenderer(size: size, format: format).image(actions: draw)
-    }
-
-    /// 时钟：整屏大号 HH:MM，下面一行日期 + 星期。
-    static func clockCanvas(_ time: Date, landscape: Bool) -> UIImage? {
-        let work = CGSize(width: landscape ? 212 : 104, height: landscape ? 104 : 212)
-        let comps = Calendar.current.dateComponents(
-            [.year, .month, .day, .hour, .minute, .weekday], from: time)
-        let hh = comps.hour ?? 0
-        let mm = comps.minute ?? 0
-        let month = comps.month ?? 1
-        let day = comps.day ?? 1
-        let weekday = comps.weekday ?? 1          // 1 = 周日
-        let names = ["日", "一", "二", "三", "四", "五", "六"]
-        let timeText = String(format: "%02d:%02d", hh, mm)
-        let caption = String(format: "%02d-%02d 星期", month, day)
-            + names[max(0, min(6, weekday - 1))]
-        return canvas(size: work) { ctx in
-            let cg = ctx.cgContext
-            cg.setFillColor(UIColor.white.cgColor)
-            cg.fill(CGRect(origin: .zero, size: work))
-            let maxW = work.width - 10
-            var point = work.height * 0.46
-            var font = UIFont.monospacedDigitSystemFont(ofSize: point, weight: .bold)
-            var tsize = (timeText as NSString).size(withAttributes: [.font: font])
-            if tsize.width > maxW {
-                point = max(point * maxW / tsize.width, 8)
-                font = UIFont.monospacedDigitSystemFont(ofSize: point, weight: .bold)
-                tsize = (timeText as NSString).size(withAttributes: [.font: font])
-            }
-            let captionFont = UIFont.systemFont(ofSize: max(9, min(work.width * 0.055, 14)),
-                                                weight: .semibold)
-            let capH = captionFont.lineHeight
-            let gap: CGFloat = 3
-            let blockH = tsize.height + gap + capH
-            let top = max(2, (work.height - blockH) / 2)
-            (timeText as NSString).draw(
-                in: CGRect(x: (work.width - tsize.width) / 2, y: top,
-                           width: tsize.width, height: tsize.height),
-                withAttributes: [.font: font, .foregroundColor: UIColor.black])
-            let csize = (caption as NSString).size(withAttributes: [.font: captionFont])
-            (caption as NSString).draw(
-                in: CGRect(x: (work.width - csize.width) / 2,
-                           y: top + tsize.height + gap,
-                           width: csize.width, height: capH),
-                withAttributes: [.font: captionFont, .foregroundColor: UIColor.black])
-        }
     }
 
     /// 自检：画一张左上黑、右下红的画布，编码后检查载荷行序是否一致。
@@ -778,24 +731,21 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
     private var rotating = false
     private var busyChain = 0
     private var prefaceDone = false
-    private let prefaceOnly: Bool
 
     init(state: PushState, preface: CalProto.Command? = nil,
-         prefaceOnly: Bool = false, _ emit: @escaping (String) -> Void) {
+         _ emit: @escaping (String) -> Void) {
         self.state = state
         self.preface = preface
-        self.prefaceOnly = prefaceOnly
         self.emit = emit
     }
 
     func start() {
-        position = prefaceOnly ? 0 : state.position
+        position = state.position
         image = state.image
         beginBusyRetries = 0
-        /* 固件 dispatch 对 id==0 的帧一律 BAD_ARGUMENT，纯命令模式也得给个非零 id。 */
-        imageId = (prefaceOnly && state.id == 0) ? 1 : state.id
+        imageId = state.id
         imageCrc = state.crc
-        guard !image.isEmpty || prefaceOnly else {
+        guard !image.isEmpty else {
             emit("还没有图：先选一张")
             return
         }
@@ -804,9 +754,8 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
             return
         }
         state.setBusy(true)
-        let msg = prefaceOnly ? "贴住价签，下发时钟（约 2 秒）"
-            : (position > 0 ? "自动续传 \(position)/\(Proto.imageBytes) B"
-                            : "贴住价签别动，整图约 40 秒")
+        let msg = position > 0 ? "自动续传 \(position)/\(Proto.imageBytes) B"
+                               : "贴住价签别动，整图约 40 秒"
         beginSession(msg)
     }
 
@@ -834,9 +783,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
         restartScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             guard !self.finished else { return }
-            self.beginSession(self.prefaceOnly
-                              ? "贴住价签，下发时钟（约 2 秒）"
-                              : "自动续传 \(self.position)/\(Proto.imageBytes) B")
+            self.beginSession("自动续传 \(self.position)/\(Proto.imageBytes) B")
         }
     }
 
@@ -905,7 +852,7 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                 return
             }
             self.busyChain = 0
-            session.alertMessage = self.prefaceOnly ? "已读到标签，正在下发时钟…" : "已读到标签"
+            session.alertMessage = "已读到标签"
             if self.lines.isEmpty {
                 self.lines = ["UID \(mifare.identifier.map { String(format: "%02X", $0) }.joined(separator: " "))",
                               "id=\(self.imageId)  图 \(self.image.count) B  起点 \(self.position) B"]
@@ -933,33 +880,11 @@ final class PushReader: NSObject, NFCTagReaderSessionDelegate {
                     switch result {
                     case .success:
                         self.prefaceDone = true
-                        if self.prefaceOnly {
-                            self.lines.append("已下发时钟模式（mode=2），价签正在整屏刷新")
-                            self.finished = true
-                            self.show()
-                            session.alertMessage = "时钟已下发，约 18 秒后刷新完成"
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                                session.invalidate()
-                            }
-                            return
-                        }
                         self.lines.append("已关闭日历自动刷新（mode=0）")
                         self.show()
                         self.startTransfer(mifare, session: session)
                     case .failure(let error):
-                        if self.prefaceOnly {
-                            /* 价签已经执行（屏会自己刷），回执丢了不该判失败。 */
-                            self.lines.append("命令已发出，回执未收到（\(error.message)）")
-                            self.lines.append("约 20 秒后看屏；没变就再贴一次")
-                            self.finished = true
-                            self.show()
-                            session.alertMessage = "命令已发出，等待价签刷新"
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                                session.invalidate()
-                            }
-                            return
-                        }
-                        self.fail(session, "\(self.prefaceOnly ? "下发时钟" : "关闭日历")失败：\(error.message)")
+                        self.fail(session, "关闭日历失败：\(error.message)")
                     }
                 }
                 return
@@ -1246,7 +1171,6 @@ final class WriterModel: ObservableObject {
     @Published var redLevel: CGFloat = 0.5 { didSet { rebuild() } }
 
     @Published var textSpec = TextSpec() { didSet { rebuild() } }
-    @Published var clockTime: Date = Date() { didSet { rebuild() } }
     @Published private(set) var sourceImage: UIImage?
 
     let push = PushState()
@@ -1368,11 +1292,6 @@ final class WriterModel: ObservableObject {
     private func rebuild() {
         if updating { pending = true; return }
         if mode == .calendar { return }
-        if mode == .clock {
-            let design = Renderer.clockCanvas(clockTime, landscape: landscape)
-            finish(design, name: "时钟")
-            return
-        }
         if mode == .text {
             let spec = textSpec
             let design = Renderer.textCanvas(spec, landscape: landscape)
@@ -1426,21 +1345,6 @@ final class WriterModel: ObservableObject {
         pusher?.start()
     }
 
-    /// 时钟页：只发一帧 CAL_SET(mode=2)，固件自己整屏画 HH:MM + 日期。
-    /// 固件在收到这帧时刷一次，之后常驻，跨零点不会重绘。
-    func syncClock() {
-        let now = clockTime
-        let epoch = UInt32(clamping: Int(now.timeIntervalSince1970))
-        let rawTz = Double(TimeZone.current.secondsFromGMT(for: now)) / 3600.0
-        let tz = max(-12, min(14, Int(rawTz.rounded())))
-        let cmd = CalProto.setTime(epoch: epoch, tz: tz, mode: 2)
-        pusher = PushReader(state: push, preface: cmd, prefaceOnly: true) { [weak self] text in
-            guard let self else { return }
-            DispatchQueue.main.async { self.log = text }
-        }
-        pusher?.start()
-    }
-
     func run(_ probe: Probe) {
         prober = FrameReader(probe: probe) { [weak self] text in
             guard let self else { return }
@@ -1473,8 +1377,6 @@ struct ContentView: View {
                     modePicker
                     if model.mode == .calendar {
                         calendarCard
-                    } else if model.mode == .clock {
-                        clockCard
                     } else if model.mode == .text {
                         textCard
                     } else if model.sourceImage != nil {
@@ -1483,10 +1385,8 @@ struct ContentView: View {
                         pickCard
                     }
                     if model.mode != .calendar {
-                        if model.mode != .clock {
-                            optionsCard
-                            pushCard
-                        }
+                        optionsCard
+                        pushCard
                         logCard
                         probeCard
                     }
@@ -1498,16 +1398,6 @@ struct ContentView: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("GU440 价签")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        FirmwareUpgradeView()
-                    } label: {
-                        Image(systemName: "arrow.up.doc")
-                    }
-                    .accessibilityLabel("固件升级")
-                }
-            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if model.mode == .calendar {
                     calendarHeader
@@ -1521,7 +1411,7 @@ struct ContentView: View {
                 Button("清除", role: .destructive) { cal.eraseConfig() }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将清空对时、周起始与自定义文字，屏幕停止自动更新。")
+                Text("将清空对时与日历配置，屏幕停止自动更新。")
             }
         }
         .onChange(of: pickerItem) { item in
@@ -1565,25 +1455,16 @@ struct ContentView: View {
                 Circle()
                     .fill(model.busy ? Color.accentColor : Color.gray.opacity(0.3))
                     .frame(width: 7, height: 7)
-                Text(model.busy
-                     ? (model.mode == .clock ? "正在下发时钟命令，贴住价签" : "正在推送，贴住价签")
+                Text(model.busy ? "正在推送，贴住价签"
                      : (model.position > 0 ? "已暂停" : "推送进度"))
                     .font(.caption.weight(.semibold))
                 Spacer(minLength: 4)
-                if model.mode == .clock {
-                    Text("命令模式 · 不推图")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("\(model.position) / \(Proto.imageBytes) B · \(model.progressPercent)%")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
+                Text("\(model.position) / \(Proto.imageBytes) B · \(model.progressPercent)%")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
             }
-            if model.mode != .clock {
-                ProgressView(value: Double(model.position), total: Double(Proto.imageBytes))
-                    .tint(.accentColor)
-            }
+            ProgressView(value: Double(model.position), total: Double(Proto.imageBytes))
+                .tint(.accentColor)
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
@@ -1596,7 +1477,6 @@ struct ContentView: View {
         Picker("模式", selection: $model.mode) {
             Text("图片").tag(EditorMode.image)
             Text("文字").tag(EditorMode.text)
-            Text("时钟").tag(EditorMode.clock)
             Text("日历").tag(EditorMode.calendar)
         }
         .pickerStyle(.segmented)
@@ -1704,74 +1584,6 @@ struct ContentView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    // MARK: 时钟
-
-    @State private var clockLandscapeInit = false
-
-    private var clockCard: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text("屏上效果 · \(model.landscape ? "212 × 104 横屏" : "104 × 212 竖屏")")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Toggle("横屏", isOn: $model.landscape)
-                    .font(.caption)
-                    .fixedSize()
-            }
-            if let preview = model.preview {
-                Image(uiImage: preview)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(preview.size.width / max(preview.size.height, 1), contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: 230)
-                    .background(Color(white: 0.97))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            HStack(spacing: 8) {
-                Button {
-                    model.clockTime = Date()
-                } label: {
-                    Label("用现在时间", systemImage: "clock.arrow.circlepath")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                Spacer()
-                Text("只显示时分，日期自动带出")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            DatePicker("时间", selection: $model.clockTime, displayedComponents: .hourAndMinute)
-                .datePickerStyle(.compact)
-            Text("价签只能全刷（约 18.5 秒）：对时后固件每 5 分钟自己全刷一次更新 HH:MM，不用再贴卡；日期跨零点也会跟着走。")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                model.syncClock()
-            } label: {
-                Label("同步到价签", systemImage: "dot.radiowaves.left.and.right")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(model.busy)
-
-            Text(model.status)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-        }
-        .onAppear {
-            // 这块屏默认横装，第一次进时钟页给横屏预览。
-            if !clockLandscapeInit {
-                clockLandscapeInit = true
-                model.landscape = true
-            }
         }
     }
 
@@ -2090,26 +1902,6 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .disabled(cal.preview == nil)
-
-            VStack(spacing: 10) {
-                Toggle("底栏文字", isOn: $cal.textEnabled)
-                    .font(.footnote)
-                    .onChange(of: cal.textEnabled) { _ in cal.rebuild() }
-
-                HStack(spacing: 8) {
-                    Text("内容")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("例如：元旦快乐", text: $cal.textValue)
-                        .textFieldStyle(.roundedBorder)
-                        .onChange(of: cal.textValue) { _ in cal.rebuild() }
-                }
-
-                Text("宋体 15 px，宽 ≤ 65 px，超宽自动缩字号")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
 
             Button {
                 cal.sync()
@@ -2509,8 +2301,7 @@ enum CalData {
     // MARK: 预览
 
     /// 212 × 104 横屏预览，坐标与固件版面常量一致（v1.2.11 版式）。
-    static func previewImage(day: Int,
-                             text: (w: Int, h: Int, data: [UInt8])? = nil) -> UIImage {
+    static func previewImage(day: Int) -> UIImage {
         let size = CGSize(width: 212, height: 104)
         return UIGraphicsImageRenderer(size: size).image { renderer in
             let cg = renderer.cgContext
@@ -2546,21 +2337,9 @@ enum CalData {
             let dim = monthDays(year, month)
             let offset = mod7(day - (today - 1) + 4)
 
-            // 左块：年 4 位黑（y2，16x26）/ 月 2 位红（y46，28x40）/ 自定义文字（y76）
+            // 左块：年 4 位黑（y2，16x26）/ 月 2 位红（y46，28x40）
             put(String(format: "%04d", year), 0, 2, 65, 16, .black, .left)
             put(String(format: "%02d", month), 0, 46, 65, 36, red, .center)
-
-            if let text {
-                let tx = (65 - CGFloat(text.w)) / 2
-                cg.setFillColor(UIColor.black.cgColor)
-                for col in 0..<text.w {
-                    let bits = (UInt16(text.data[col * 2]) << 8) | UInt16(text.data[col * 2 + 1])
-                    for yy in 0..<text.h where bits & (0x8000 >> UInt16(yy)) != 0 {
-                        cg.fill(CGRect(x: tx + CGFloat(col), y: 76 + CGFloat(yy),
-                                       width: 1, height: 1))
-                    }
-                }
-            }
 
             cg.setFillColor(UIColor.black.cgColor)
             cg.fill(CGRect(x: 66, y: 2, width: 1, height: 102))
@@ -2591,62 +2370,6 @@ enum CalData {
         }
     }
 
-    /// 底部自定义文字 → 1 bpp 列优先位图（w ≤ 65，h = 16，每列 2 B 高位对齐）。
-    static func textBitmap(_ text: String) -> (w: Int, h: Int, data: [UInt8])? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let height = 16
-        let songtiBold: (CGFloat) -> UIFont = { p in
-            UIFont(name: "STSongti-SC-Bold", size: p)
-                ?? UIFont(name: "Songti SC", size: p)
-                ?? UIFont.systemFont(ofSize: p, weight: .bold)
-        }
-        var point: CGFloat = 15
-        var width = (trimmed as NSString).size(withAttributes: [
-            .font: songtiBold(point),
-        ]).width
-        if width > 63 {
-            point = max(6, point * 63 / width)
-            width = (trimmed as NSString).size(withAttributes: [
-                .font: songtiBold(point),
-            ]).width
-        }
-        let w = max(1, min(65, Int(ceil(width)) + 1))
-        let font = songtiBold(point)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: UIColor.black,
-        ]
-        let image = UIGraphicsImageRenderer(
-            size: CGSize(width: CGFloat(w), height: CGFloat(height))).image { renderer in
-            UIColor.white.setFill()
-            renderer.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(height)))
-            (trimmed as NSString).draw(
-                in: CGRect(x: 0, y: (CGFloat(height) - font.lineHeight) / 2,
-                           width: CGFloat(w), height: font.lineHeight),
-                withAttributes: attrs)
-        }
-        guard let cg = image.cgImage else { return nil }
-        var pixels = [UInt8](repeating: 255, count: w * height)
-        pixels.withUnsafeMutableBytes { buffer in
-            guard let base = buffer.baseAddress,
-                  let context = CGContext(data: base, width: w, height: height,
-                                          bitsPerComponent: 8, bytesPerRow: w,
-                                          space: CGColorSpaceCreateDeviceGray(),
-                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
-            context.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(height)))
-        }
-        var data = [UInt8](repeating: 0, count: w * 2)
-        for col in 0..<w {
-            var bits: UInt16 = 0
-            for row in 0..<height where pixels[row * w + col] < 128 {
-                bits |= UInt16(0x8000 >> UInt16(row))
-            }
-            data[col * 2] = UInt8(bits >> 8)
-            data[col * 2 + 1] = UInt8(bits & 0xFF)
-        }
-        return (w, height, data)
-    }
 }
 
 // MARK: - 日历命令（op 13 / 14 / 15）
@@ -2677,36 +2400,9 @@ enum CalProto {
         ])
     }
 
-    /// 0x22 文字位图流：epoch(4, 固定 0) + w + h + 列优先 2B/列。
-    static func textStream(_ text: (w: Int, h: Int, data: [UInt8])) -> [Command] {
-        var stream: [UInt8] = [0, 0, 0, 0,
-                               UInt8(text.w & 0xFF), UInt8(text.h & 0xFF)]
-        stream += text.data
-        return chunks(0x22, stream)
-    }
-
-    static func clearText() -> Command {
-        short(opSet, [0x22, 0xFF])
-    }
-
     static func redraw() -> Command { short(opCtrl, [1]) }
     static func erase() -> Command { short(opCtrl, [2]) }
     static func getStatus() -> Command { short(opGet, []) }
-
-    /// 流式载荷按 47 B 一帧切，position 为流内偏移。
-    private static func chunks(_ sub: UInt8, _ stream: [UInt8]) -> [Command] {
-        var out: [Command] = []
-        var position = 0
-        while position < stream.count {
-            let count = min(47, stream.count - position)
-            var payload: [UInt8] = [sub]
-            payload.append(contentsOf: stream[position..<(position + count)])
-            out.append(Command(op: opSet, position: UInt16(position),
-                               payload: payload, block: 48))
-            position += count
-        }
-        return out
-    }
 
     /// 帧长 12 + 块长：48 B 块 → 60 B 帧，20 B 块 → 32 B 帧。
     static func frame(_ command: Command, id: UInt16) -> [UInt8] {
@@ -3049,8 +2745,6 @@ final class CalendarReader: NSObject, NFCTagReaderSessionDelegate {
 // MARK: - 日历视图模型
 
 final class CalendarModel: ObservableObject {
-    @Published var textEnabled = true
-    @Published var textValue = "元旦快乐"
     @Published var preview: UIImage?
     @Published var status = "贴住价签后点「同步到价签」，约 2 秒写完。"
     @Published var progressText = "—"
@@ -3067,14 +2761,7 @@ final class CalendarModel: ObservableObject {
 
     func rebuild() {
         let day = CalData.dayNumber(Date())
-        var text: (w: Int, h: Int, data: [UInt8])?
-        if textEnabled {
-            let value = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !value.isEmpty {
-                text = CalData.textBitmap(value)
-            }
-        }
-        preview = CalData.previewImage(day: day, text: text)
+        preview = CalData.previewImage(day: day)
     }
 
     func sync() {
@@ -3083,16 +2770,10 @@ final class CalendarModel: ObservableObject {
         let epoch = UInt32(clamping: Int(now.timeIntervalSince1970))
         let rawTz = Double(TimeZone.current.secondsFromGMT(for: now)) / 3600.0
         let tz = max(-12, min(14, Int(rawTz.rounded())))
-        var commands: [CalProto.Command] = [
+        let commands: [CalProto.Command] = [
             CalProto.setTime(epoch: epoch, tz: tz, mode: 1),
+            CalProto.getStatus(),
         ]
-        let value = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if textEnabled, !value.isEmpty, let bitmap = CalData.textBitmap(value) {
-            commands += CalProto.textStream(bitmap)
-        } else {
-            commands.append(CalProto.clearText())
-        }
-        commands.append(CalProto.getStatus())
         run(commands, success: "同步完成，价签开始渲染并全刷（约 18 秒）。")
     }
 
